@@ -46,7 +46,7 @@ code:
 ---
 ### Requirement: Load and validate the context.json schema
 
-The system SHALL load `context.json` from the resolved directory and validate it: `version` is required and version 1 is the supported value; `language`, `terms`, `names` (objects with `name`, optional `aliases`, optional `role`), `phrases`, and `notes` are optional. An unknown version or a malformed file SHALL produce a clear usage error naming the file. The `notes` field SHALL NOT contribute to the rendered prompt.
+The system SHALL load `context.json` from the resolved directory and validate it: version 1 is the supported value, and a file without `version` SHALL be read as version 1 (files written before the field existed); `language`, `terms`, `names` (objects with `name`, optional `aliases`, optional `role`), `phrases`, and `notes` are optional. An unknown version or a malformed file SHALL produce a clear usage error naming the file; when a field is missing or has the wrong type, the error SHALL name that field, and it SHALL say that another context directory can be passed to transcribe without the file. The `notes` field SHALL NOT contribute to the rendered prompt.
 
 #### Scenario: Valid v1 file loads
 
@@ -68,6 +68,16 @@ The system SHALL load `context.json` from the resolved directory and validate it
 
 - **WHEN** context.json is not valid JSON
 - **THEN** a usage error names the file
+
+#### Scenario: A file without version is read as version 1
+
+- **WHEN** context.json has terms, names and phrases but no `version` field
+- **THEN** it loads as a version-1 document and its values are available for prompt rendering
+
+#### Scenario: A missing or mistyped field is named
+
+- **WHEN** context.json lists a name object without `name`
+- **THEN** a usage error names the file and the field `names[0].name`, and mentions passing another context directory
 
 
 <!-- @trace
