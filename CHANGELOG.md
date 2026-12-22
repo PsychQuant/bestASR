@@ -53,6 +53,15 @@ All notable changes to bestASR are documented here. The format follows
 
 ### Fixed
 
+- **A context.json without `version` no longer stops every transcription (#209)**:
+  files written by early context-ingest runs had no `version` field, and one such
+  file anywhere up the directory tree failed every transcription beneath it with
+  "The data couldn't be read because it is missing.", which reads like a missing
+  file. A file without `version` is now read as version 1. When a context.json
+  still cannot be parsed, the error names the file and the field at fault, and
+  says that another folder can be passed with `--context-dir` (`context_dir` over
+  MCP).
+
 - **Subprocess deadlock, third occurrence (#165)**: `WhisperCppEngine` attached
   stdout to a `Pipe()` nobody read and then waited with no timeout, so any
   whisper.cpp run producing more than Darwin's 64 KB pipe buffer hung forever —
