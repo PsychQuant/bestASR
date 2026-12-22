@@ -237,10 +237,7 @@ struct TranscribeCommandTests {
         #expect(!outcome.warnings.isEmpty, "the substitution produced no structured warning")
         #expect(outcome.warnings.contains { $0.contains("fluid-parakeet") })
         #expect(outcome.warnings.contains { $0.contains("unavailable") })
-        // The explanation keeps carrying them too, so nothing is lost by the
-        // move and nothing is duplicated. Not "unchanged": the #50 notice
-        // renders as `  ! …` rather than `  - warning: …` now that it lives in
-        // `warnings`. Three rounds asserted the stronger claim; it is false.
+        // The explanation keeps carrying them too.
         #expect(outcome.explanation.contains("fluid-parakeet"))
     }
 
@@ -829,7 +826,7 @@ struct TranscribeCommandWiringTests {
     }
 
     private func runTranscribe(
-        _ args: [String], engineError: String? = nil
+        _ args: [String], engineError: String? = nil, deadStderr: Bool = false
     ) throws -> (out: String, err: String, status: Int32, dir: URL) {
         let dir = try makeTempDir()
         let audio = try makeWavFile(in: dir)
@@ -841,26 +838,33 @@ struct TranscribeCommandWiringTests {
         process.arguments =
             ["transcribe", dir.appendingPathComponent("store").path, "--", audio]
             + ["--output", dir.appendingPathComponent("out.txt").path] + args
+        // An injection left in the caller's environment must not reach the runs
+        // that are supposed to succeed.
+        var env = ProcessInfo.processInfo.environment
+        env["BESTASR_PROBE_ENGINE_ERROR_FILE"] = nil
         if let engineError {
             // Through a file, not the environment: the payload under test has an
             // embedded NUL and `environ` entries are NUL-terminated C strings —
             // `Process` aborts with an uncaught NSException trying to form one.
             let errFile = dir.appendingPathComponent("engine-error.bin")
             try Data(engineError.utf8).write(to: errFile)
-            var env = ProcessInfo.processInfo.environment
             env["BESTASR_PROBE_ENGINE_ERROR_FILE"] = errFile.path
-            process.environment = env
         }
+        process.environment = env
         let outPipe = Pipe(), errPipe = Pipe()
         process.standardOutput = outPipe
         process.standardError = errPipe
+        if deadStderr { try errPipe.fileHandleForReading.close() }
         try process.run()
         let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        let errData = deadStderr ? Data() : errPipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
+        // A signal is reported as 128 + n, the way a shell shows it.
+        let status =
+            process.terminationStatus + (process.terminationReason == .uncaughtSignal ? 128 : 0)
         return (
             String(decoding: outData, as: UTF8.self), String(decoding: errData, as: UTF8.self),
-            process.terminationStatus, dir)
+            status, dir)
     }
 
     /// The whole of #136 in one assertion: ask for a backend the fake does not
@@ -916,11 +920,24 @@ struct TranscribeCommandWiringTests {
             io.err.contains("Selected ") && io.err.contains("because"),
             "fd 2 did not carry the explanation block: \(io.err.debugDescription)")
         #expect(
-            !io.err.hasPrefix("warning: "),
+            io.err.components(separatedBy: "fluid-parakeet' is unavailable").count == 2,
+            "the substitution notice must appear exactly once: \(io.err.debugDescription)")
+        #expect(
+            !io.err.components(separatedBy: "\n").contains { $0.hasPrefix("warning: ") },
             """
             Under --explain the notices belong inside the explanation block, not as \
             top-level `warning:` lines as well: \(io.err.debugDescription)
             """)
+    }
+
+    /// The default path never wrote to stderr before #136, so a caller whose
+    /// stderr reader has gone away must still see a finished run succeed.
+    @Test(arguments: [[], ["--explain"]])
+    func `a stderr nobody reads does not fail a finished run`(extra: [String]) throws {
+        let io = try runTranscribe(["--backend", "fluid-parakeet"] + extra, deadStderr: true)
+        defer { try? FileManager.default.removeItem(at: io.dir) }
+        #expect(io.status == 0, "exit \(io.status) — 141 is SIGPIPE")
+        #expect(io.out.hasPrefix("Wrote txt transcript to "))
     }
 
     /// A clean run says nothing on fd 2 — the property that makes the warning
@@ -1133,9 +1150,9 @@ struct ConsoleLineTests {
     /// That it flushes — which is the premise of the ordering argument, not an
     /// implementation detail.
     ///
-    /// `report`'s documentation and the CLI's call-site comment both say
-    /// warning-first is a presentation choice rather than a buffering
-    /// necessity, *because* every write is flushed. Deleting the `fflush` left
+    /// `report` prints the success line before the diagnostics, and that order
+    /// only reaches a shared file because every write is flushed. Deleting the
+    /// `fflush` left
     /// the whole suite green: the ordering test passes one `FILE*` as both
     /// streams, so write order is call order regardless of flushing, and every
     /// other test reads after `fclose`. This one reads a fully-buffered stream
@@ -1155,7 +1172,7 @@ struct ConsoleLineTests {
             """
             Nothing reached the file while the stream was open (read \(onDisk.debugDescription)). \
             A regular-file stream is fully buffered, so this means the write was not flushed — \
-            and the documented reason warning-first holds under `2>&1` no longer applies.
+            and the order `report` documents no longer holds under `2>&1`.
             """)
     }
 

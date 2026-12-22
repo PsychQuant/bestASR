@@ -143,10 +143,10 @@ All notable changes to bestASR are documented here. The format follows
     `FileHandle.write(_:)` raises an uncatchable exception when the write fails,
     so `2>&-` ended a successful run with SIGABRT (exit 134). Router diagnostics
     and the CLI's typed failures now go through `ConsoleLine` (`fwrite` plus a
-    flush), which also keeps text after an embedded NUL. Limits: a reader of
-    stderr that exits early can still end the process with SIGPIPE, now after
-    the success line has been printed; with stderr closed, the warnings are lost
-    and the run exits 0; short writes are not retried.
+    flush), which also keeps text after an embedded NUL. A reader of stderr that
+    has exited no longer ends a finished run with SIGPIPE either. Limits: in
+    both cases the warnings are lost and the run exits 0; the CLI's `error:`
+    channel can still raise SIGPIPE; short writes are not retried.
   - **Tests run the command.** `bestasr-diagnostics-probe` executes the real
     `transcribe` command body in a subprocess with a stub engine, and the tests
     read both descriptors. The root command's own dispatch is not covered by it.

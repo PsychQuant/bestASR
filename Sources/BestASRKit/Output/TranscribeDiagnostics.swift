@@ -64,6 +64,11 @@ public enum TranscribeDiagnostics {
         for outcome: TranscribeOutcome, explain: Bool,
         to stream: UnsafeMutablePointer<FILE> = destination
     ) {
+        // The transcript is already on disk when this runs. If whatever read
+        // the diagnostics has gone away, the write must fail, not end the
+        // process with SIGPIPE and turn a finished run into exit 141. Set on
+        // this descriptor only, so `bestasr … | head` behaves as before.
+        _ = fcntl(fileno(stream), F_SETNOSIGPIPE, 1)
         for line in lines(for: outcome, explain: explain) {
             ConsoleLine.write(line + "\n", to: stream)
         }
@@ -73,9 +78,8 @@ public enum TranscribeDiagnostics {
     /// then the diagnostics.
     ///
     /// The success line comes first because that is the order `--explain` always
-    /// had, and because the diagnostics can end the process: if whatever reads
-    /// stderr has gone away, the write raises SIGPIPE. In this order the run has
-    /// already said that the transcript exists. `ConsoleLine` flushes every
+    /// had, and so that nothing that goes wrong with the diagnostics can keep
+    /// the run from saying that the transcript exists. `ConsoleLine` flushes every
     /// write, so under `2>&1` the observed order is the call order. (Across two
     /// separate pipes there is no global ordering guarantee either way.)
     public static func report(

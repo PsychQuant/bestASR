@@ -34,8 +34,10 @@ import Foundation
 /// transcript. The honest cost is that under `2>&-` a run now discards its
 /// diagnostics and exits 0 where it used to abort, so a caller gating on `$?`
 /// with a closed fd 2 gets a transcript whose warning was destroyed without
-/// trace. Note also what this does *not* buy: SIGPIPE can still kill the process
-/// during `fwrite` or `fflush`, before there is any return value to ignore.
+/// trace. Note also what this does *not* buy: on a pipe whose reader is gone,
+/// SIGPIPE can still kill the process during `fwrite` or `fflush`, before there
+/// is any return value to ignore. `TranscribeDiagnostics.emit` switches that
+/// signal off for its own descriptor; the `error:` channel does not.
 /// Short writes are likewise not retried — a full or quota'd filesystem can
 /// truncate a line so that it still reads as complete.
 public enum ConsoleLine {

@@ -219,7 +219,7 @@ tests:
 
 #### Scenario: conditional keys are absent rather than null
 
-- **WHEN** the machine-local cache holds no usable record and language detection is unavailable
+- **WHEN** the machine-local cache holds no usable record, the language is `auto`, and language detection is unavailable
 - **THEN** `data_source` is `cold_start_prior`
 - **AND** the JSON has no `measured` key and no `language` key at all
 
