@@ -7,6 +7,17 @@ import Testing
 /// baseline file's schema, and the gate's compare stage — exercised as the
 /// REAL implementation (`scripts/lib/baseline-compare.py`) via Process, not a
 /// Swift re-implementation that could drift from what the gate actually runs.
+/// Serialized (#165 round 4 / CI). Each test spawns `baseline-compare.py` and
+/// then blocks a thread in `group.wait()`. Swift Testing runs the nine of them
+/// in parallel, and that wait blocks a COOPERATIVE-POOL thread — so on a 3-core
+/// CI runner nine of them exhaust the pool, starve every other suite, and blow
+/// their own 120s budgets. The log signature was unmistakable: every test in
+/// the run, including passing ones, reported the same ~372s duration.
+///
+/// Same root cause as the concurrency defect this PR fixes in SubprocessRunner
+/// — blocking work on the pool that also has to run the code enforcing the
+/// deadline — here in the test harness rather than the product.
+@Suite(.serialized)
 struct RegressionBaselineTests {
     static let repoRoot = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()  // BestASRKitTests
@@ -65,10 +76,29 @@ struct RegressionBaselineTests {
     ) throws -> (
         exit: Int32, output: String
     ) {
-        let script = Self.repoRoot.appendingPathComponent("scripts/lib/baseline-compare.py")
         var payload: [String: Any] = ["baseline": baseline, "measured": measured]
         if let expectedCorpora { payload["expected_corpora"] = expectedCorpora }
-        let input = try JSONSerialization.data(withJSONObject: payload)
+        return try spawnCompare(stdin: JSONSerialization.data(withJSONObject: payload))
+    }
+
+    /// The one place in this file that spawns directly. Both compare helpers go
+    /// through it, so the bounds below hold for every payload they feed.
+    private func spawnCompare(stdin input: Data) throws -> (exit: Int32, output: String) {
+        let script = Self.repoRoot.appendingPathComponent("scripts/lib/baseline-compare.py")
+        // #165 family-wide sweep — EXEMPT from SubprocessRunner, deliberately.
+        //
+        // This is the one spawn site the shared runner cannot serve: it feeds
+        // the child on stdin, and SubprocessRunner has no stdin support —
+        // tracked as item 4 of #170's Expected list, NOT the descendant-kill gap
+        // #170 is named for (#165 round-2 M5 flagged that miscitation). Rather
+        // than pretend, the shape is fixed in place, bounded below, and the
+        // exemption is registered in SpawnSiteSweepTests with its retained risk.
+        //
+        // The bug being fixed here is the stdin-side mirror of #158: writing the
+        // whole payload before draining deadlocks once the input exceeds the
+        // pipe buffer and the child starts emitting output — the child blocks
+        // writing stdout, so it never drains our stdin, so our write never
+        // returns. Drain concurrently with the write.
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         p.arguments = [script.path]
@@ -77,12 +107,71 @@ struct RegressionBaselineTests {
         p.standardInput = inPipe
         p.standardOutput = outPipe
         p.standardError = outPipe
+        // Installed BEFORE run() so an instant exit cannot miss it. This is what
+        // makes the reaps below bounded — `waitUntilExit()` has no timeout, and
+        // round-4 review found BOTH calls to it here were unbounded, including
+        // the happy-path one, which is the likelier of the two to bite: EOF on
+        // stdout means the child closed it, not that the child exited.
+        let exited = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in exited.signal() }
         try p.run()
+
+        final class DataBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = Data()
+            func set(_ d: Data) { lock.withLock { value = d } }
+            var get: Data { lock.withLock { value } }
+        }
+        let outBox = DataBox()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global().async {
+            // Must not be the raising legacy API: the timeout path below closes
+            // this handle to unblock the drain, and `readDataToEndOfFile()`
+            // raises an ObjC exception on a closed descriptor, which Swift
+            // cannot catch — it ABORTS the process. CI proved it: the run died
+            // with "Exited with unexpected signal code 6" after the 120s budget
+            // fired. Same defect as the #165 round-4 CRITICAL, in the site the
+            // sweep exempts (#165 round 4 / CI).
+            outBox.set(SubprocessRunner.drain(outPipe.fileHandleForReading))
+            group.leave()
+        }
         inPipe.fileHandleForWriting.write(input)
         inPipe.fileHandleForWriting.closeFile()
-        let out = String(
-            data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        p.waitUntilExit()
+
+        // #165 round-2 N2: fixing the ordering deadlock left this site with no
+        // deadline at all — `group.wait()` and `waitUntilExit()` were both
+        // unbounded, and none of the callers carry a `.timeLimit` (which could
+        // not preempt these anyway). "No deadline bounding the operation" is the
+        // exact failure mode #91 → #158 → #165 kept recurring as, so leaving it
+        // here would have re-created it in the one site the sweep exempted.
+        //
+        // Bounded wait with a kill escalation, mirroring SubprocessRunner. This
+        // is not the shared helper — it cannot be, until #170 adds stdin — but
+        // it does have to be bounded.
+        let budget = DispatchTime.now() + .seconds(120)
+        if group.wait(timeout: budget) == .timedOut {
+            p.terminate()
+            if group.wait(timeout: .now() + .seconds(2)) == .timedOut {
+                kill(p.processIdentifier, SIGKILL)
+                try? outPipe.fileHandleForReading.close()
+                _ = group.wait(timeout: .now() + .seconds(2))
+            }
+            _ = exited.wait(timeout: .now() + .seconds(2))
+            throw BestASRError.runtime(
+                "baseline-compare.py exceeded its 120s budget and was terminated")
+        }
+        // Bounded reap on the success path too. A child that closes stdout and
+        // then lingers would otherwise park here forever — the same "no
+        // deadline bounding the operation" shape as #91 → #158 → #165, in the
+        // one site the sweep exempts.
+        if exited.wait(timeout: .now() + .seconds(10)) == .timedOut {
+            kill(p.processIdentifier, SIGKILL)
+            _ = exited.wait(timeout: .now() + .seconds(2))
+            throw BestASRError.runtime(
+                "baseline-compare.py closed its output but did not exit within 10s")
+        }
+        let out = String(data: outBox.get, encoding: .utf8) ?? ""
         return (p.terminationStatus, out)
     }
 
@@ -91,22 +180,7 @@ struct RegressionBaselineTests {
     /// `Infinity` are not legal JSON, and Foundation refuses to emit them —
     /// yet Python's `json.load` accepts both, which is precisely the hole.
     private func runCompareRaw(_ json: String) throws -> (exit: Int32, output: String) {
-        let script = Self.repoRoot.appendingPathComponent("scripts/lib/baseline-compare.py")
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        p.arguments = [script.path]
-        let inPipe = Pipe()
-        let outPipe = Pipe()
-        p.standardInput = inPipe
-        p.standardOutput = outPipe
-        p.standardError = outPipe
-        try p.run()
-        inPipe.fileHandleForWriting.write(Data(json.utf8))
-        inPipe.fileHandleForWriting.closeFile()
-        let out = String(
-            data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        p.waitUntilExit()
-        return (p.terminationStatus, out)
+        try spawnCompare(stdin: Data(json.utf8))
     }
 
     /// One baseline entry + one measured entry, with `golden` / `tolerance` /
@@ -558,7 +632,7 @@ struct RegressionBaselineTests {
             "a satisfied anchor left no trace: \(r.output)")
     }
 
-    @Test func `the gate script actually wires the anchor into the payload it pipes`() throws {
+    @Test func `the gate script actually wires the anchor into the payload it pipes`() async throws {
         // The seam neither the compare-stage tests nor the file-coupling test
         // reach. Those inject `expected_corpora` as a parameter and compare the
         // two JSON files in Swift; NEITHER runs `regression-gate.sh`, and
@@ -583,20 +657,17 @@ struct RegressionBaselineTests {
         try FileManager.default.createDirectory(at: results, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: results) }
 
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        p.arguments = [
-            "-c", body,
-            root.appendingPathComponent("benchmarks/baseline.json").path,
-            results.path,
-            root.appendingPathComponent("benchmarks/baseline-meta.json").path,
-        ]
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = Pipe()
-        try p.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
+        let (exit, stdout, stderr) = try await SubprocessRunner.run(
+            executable: "/usr/bin/python3",
+            arguments: [
+                "-c", body,
+                root.appendingPathComponent("benchmarks/baseline.json").path,
+                results.path,
+                root.appendingPathComponent("benchmarks/baseline-meta.json").path,
+            ],
+            timeout: 60, backend: "regression-gate assembler")
+        #expect(exit == 0, "the assembler failed: \(stderr)")
+        let data = Data(stdout.utf8)
 
         let payload = try #require(
             try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -615,7 +686,7 @@ struct RegressionBaselineTests {
     /// Run `regression-gate.sh`'s meta pre-flight in isolation against a given
     /// baseline path and `BESTASR_BASELINE_META`, returning its exit status.
     /// Extracted from the script so the block cannot drift away from its test.
-    private func runMetaPreflight(baseline: String, meta: String) throws -> (
+    private func runMetaPreflight(baseline: String, meta: String) async throws -> (
         exit: Int32, output: String
     ) {
         let gate = try String(
@@ -638,27 +709,20 @@ struct RegressionBaselineTests {
             \(lines[start..<end].joined(separator: "\n"))
             echo "PREFLIGHT OK"
             """
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/bash")
-        p.arguments = [
-            "-c", script,
-            Self.repoRoot.appendingPathComponent("scripts/regression-gate.sh").path,
-            baseline,
-        ]
         var env = ProcessInfo.processInfo.environment
         env["BESTASR_BASELINE_META"] = meta
-        p.environment = env
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = out
-        try p.run()
-        let text = String(
-            data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        p.waitUntilExit()
-        return (p.terminationStatus, text)
+        let (exit, stdout, stderr) = try await SubprocessRunner.run(
+            executable: "/bin/bash",
+            arguments: [
+                "-c", script,
+                Self.repoRoot.appendingPathComponent("scripts/regression-gate.sh").path,
+                baseline,
+            ],
+            timeout: 60, backend: "regression-gate preflight", environment: env)
+        return (exit, stdout + stderr)
     }
 
-    @Test func `the gate refuses to run the repo baseline without a usable anchor`() throws {
+    @Test func `the gate refuses to run the repo baseline without a usable anchor`() async throws {
         // The counterpart the compare-stage test below cannot provide. Until
         // both exist, the suite asserts only the permissive half and the
         // degradation reads as the specification.
@@ -673,7 +737,7 @@ struct RegressionBaselineTests {
             try JSONSerialization.jsonObject(with: Data(contentsOf: metaURL)) as? [String: Any])
 
         // Sanity: the committed pair must pass, or the cases below prove nothing.
-        let ok = try runMetaPreflight(baseline: real, meta: metaURL.path)
+        let ok = try await runMetaPreflight(baseline: real, meta: metaURL.path)
         #expect(ok.exit == 0, "the committed meta was rejected: \(ok.output)")
 
         for (name, mutate) in [
@@ -694,14 +758,14 @@ struct RegressionBaselineTests {
                 try JSONSerialization.data(withJSONObject: m).write(to: f)
                 path = f.path
             }
-            let r = try runMetaPreflight(baseline: real, meta: path)
+            let r = try await runMetaPreflight(baseline: real, meta: path)
             #expect(r.exit != 0, "meta '\(name)' was accepted for the repo baseline: \(r.output)")
             #expect(r.output.contains("gate error"), "\(name): \(r.output)")
         }
 
         // An overridden baseline is a deliberate act by a caller supplying their
         // own inputs — warn, do not refuse, or ordinary local triage breaks.
-        let overridden = try runMetaPreflight(
+        let overridden = try await runMetaPreflight(
             baseline: tmp.appendingPathComponent("custom.json").path,
             meta: tmp.appendingPathComponent("does-not-exist.json").path)
         #expect(overridden.exit == 0)

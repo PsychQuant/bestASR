@@ -5,6 +5,181 @@ All notable changes to bestASR are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING — `Engine` now declares its prompt capability (#164)**: the protocol
+  gains a `promptCapability` requirement with **no default implementation**, so
+  every conformer — including any out-of-tree engine — must state whether it
+  consumes decoder conditioning text and up to how many tokens. A default was
+  considered and rejected: it would let a new backend inherit "no prompt support"
+  without its author ever considering the question, which is a quieter form of
+  the very problem this change fixes. The cost is a one-time source-breaking
+  change; the benefit is that the answer can no longer be assumed.
+
+- **Context injection reports the truth, and reaches more of your terms (#164)**:
+  the token budget now comes from the selected backend instead of a single global
+  constant.
+
+  Two things change for you. First, a backend that ignores conditioning text no
+  longer prints `injected (N)` and a truncation list — it says plainly that it
+  does not support context biasing, and selection warns when your context cannot
+  take effect. Previously five of the seven backends ran the whole render-and-
+  truncate pipeline and discarded the result while still reporting a count; a
+  real run showed `injected (49) / truncated (53)` against a backend that used
+  none of them, and the two terms that mattered were both in the "injected" list
+  and both mis-transcribed. Acting on that number by trimming your term list
+  changed nothing.
+
+  Second, on the Whisper backends the budget rises from 200 to their measured
+  224-token ceiling, so **more of the same context directory now reaches the
+  model**. Expect slightly different transcripts there. This is the intended
+  improvement, not model drift.
+
+  The engine-side clamp direction was reversed in the same change: overflow now
+  discards the lowest-priority phrases rather than the names at the front of the
+  prompt, which is what it had been dropping. Read that as a reversible bet, not
+  a settled correction. It trades against a different mechanism the previous
+  direction was built on — Whisper's reference decoder truncates an over-long
+  prompt by keeping its *tail*, and content nearest the transcription boundary
+  is widely reported to weigh more. Neither direction has been measured here.
+  If a WER regression shows up on long-context Whisper runs, this is the line to
+  suspect; the durable fix is to reorder the renderer so the highest-value items
+  land at the tail, not to flip the clamp back. See `PipelineWiringTests` for
+  the trade-off in full.
+
+  Selection warns but does not re-rank. Whether a lower measured error rate is
+  worth losing context biasing has not been measured, so the trade-off is
+  surfaced rather than decided.
+
+### Fixed
+
+- **Subprocess deadlock, third occurrence (#165)**: `WhisperCppEngine` attached
+  stdout to a `Pipe()` nobody read and then waited with no timeout, so any
+  whisper.cpp run producing more than Darwin's 64 KB pipe buffer hung forever —
+  **about 63 minutes of audio was enough**, and the failure was completely
+  silent (process alive, ~0% CPU, no output, no error). The same shape had
+  already shipped as #91 and #158; each earlier fix stayed local to the file
+  that hurt.
+
+  The drain-and-deadline machinery now lives in one place, `SubprocessRunner`,
+  with the deadline covering **the whole operation** — process exit *and* both
+  drains — rather than just the child's lifetime. A first attempt at this fix
+  bounded only the child, which left a grandchild inheriting the pipes able to
+  wedge the parent after the child exited cleanly; that is #91 recurring inside
+  its own fix, and it is what the operation-level deadline closes. The budget is
+  now validated (a non-finite timeout is rejected rather than silently removing
+  the bound) and measured on `ContinuousClock`, so moving the system clock
+  cannot extend a deadline. Cancellation terminates the child and propagates
+  instead of being swallowed.
+
+  **User-visible changes**: a stuck `whisper-cli` now fails with a typed timeout
+  carrying the collected stderr, where it previously hung; `bestasr bench
+  submit` / `corpus submit` now bound each `gh`/`git`/`hf` call at 5 minutes,
+  where a command blocked on an interactive auth prompt previously waited
+  forever; and adapter error wording changed (`cannot launch adapter '<exe>'` →
+  `cannot launch '<exe>'`, `adapter timed out after Ns…` → `'<exe>' timed out
+  after Ns…`).
+
+  **Known limits, stated rather than implied**: descendants are not killed —
+  `Foundation.Process` does not expose `posix_spawnattr`, so a timeout signals
+  only the direct child. A grandchild that ignores the closed pipes keeps
+  running; what changed is that it can no longer wedge the caller. Process-group
+  termination is #170, and the timeout *policy* (absolute cap, the `2x` vs `4x`
+  inconsistency, model-size awareness) is #171.
+
+  A `SpawnSiteSweepTests` guard now fails the build when a new direct `Process()`
+  appears outside the shared runner without an explicit, reasoned allowlist
+  entry — because a sweep that depends on someone remembering to sweep is the
+  mechanism by which this recurred three times.
+
+- **`transcribe` crashed on every clean install (#163)**: `WeightVerifier` read
+  the pinned-weights manifest through `Bundle.module`, which needs a
+  `bestasr_BestASRKit.bundle` sitting beside the executable — and no install path
+  ever put one there (`scripts/install.sh` copies only the binaries; the release
+  uploads only the binary). The generated accessor hit `Swift.fatalError` and the
+  process died with SIGTRAP before it could say why; through MCP that surfaced
+  only as `Connection closed`.
+
+  The bug was invisible to the maintainer for a specific reason worth recording:
+  `resource_bundle_accessor.swift` is not in the repo. SwiftPM generates it per
+  build and bakes in the absolute path of the *build machine*, so the fallback
+  branch resolved on the machine that produced the binary and nowhere else. The
+  primary branch — the one meant to serve distribution — had never worked.
+
+  The manifest is now compiled into the binary (`scripts/embed-weights-manifest.sh`
+  generates a Swift constant; `Package.swift` excludes the JSON instead of
+  shipping it as a resource). After a clean rebuild neither the bundle nor the
+  accessor is generated at all, so the crash is not avoided — it is unreachable.
+  `scripts/pin-weights.sh` now regenerates the embedded copy in the same run, so
+  a re-pin cannot appear to succeed while the binary still enforces old digests.
+
+- **The wrapper could not heal an already-broken install (#163)**: the version
+  sidecar recorded the version *requested* rather than the one received, so a
+  machine with sidecar `0.16.0` / binary `0.15.0` compared equal, skipped
+  resolution entirely, and would have kept the crashing binary through any
+  future release. Fixing only the write path healed nobody already poisoned.
+  The sidecar is now schema-tagged `v2:<tag>`; an untagged value is treated as
+  untrusted, which forces the machine back through resolution instead of
+  short-circuiting. This also removes the release constraint the fix would
+  otherwise have carried — healing no longer depends on choosing a version
+  number above the stale pin.
+
+  Precisely: it guarantees the machine *re-resolves*, not that it heals in
+  exactly one attempt. Three non-fatal paths return without upgrading the
+  sidecar — the registry offering no matching asset, the download failing,
+  and verification failing — and all of them retry on the next spawn. An
+  earlier draft of this entry claimed "exactly one re-resolution", which is a
+  stronger promise than the code makes; a later one said "two paths", which
+  undercounted.
+
+- **The wrapper ran binaries it never checked (#163)**: it downloaded an
+  executable, stripped its quarantine attribute, and exec'd it with no integrity
+  check — while every release had been publishing a `.sha256` that nothing
+  consumed. Stripping quarantine does not make Gatekeeper "run cleanly"; it
+  skips the evaluation, which is why the wrapper has to do this itself.
+
+  What it now enforces, before installing *and* before every exec, is the
+  designated requirement Apple's own tooling generates for our release binary
+  (`codesign -d -r-`): the program's identifier, an Apple-anchored chain, a
+  Developer ID Application leaf certificate, and our Team ID. All four.
+
+  It took three rounds to get there, and the two failures in between are worth
+  recording because both looked correct:
+
+  - `codesign --verify --strict` alone pins *nothing*. It checks that a
+    signature is internally consistent, not who produced it — an unsigned
+    binary passes it, and so does `codesign --sign -`.
+  - Pinning only `subject.OU` (the Team ID) pins *who signed*, not *what was
+    signed*, and not *what kind of certificate*. Any other binary from the
+    same team passed — every MCP server we publish is a same-team release
+    asset — and so did an "Apple Development" certificate, which Xcode issues
+    automatically and which signs without a password prompt.
+
+  The checksum is a secondary, advisory check. It shares a channel with the
+  artifact it validates, so it attests transport integrity, not provenance; a
+  mismatch is fatal, a missing `.sha256` is not, because letting a forgotten
+  upload brick every clean install trades one outage for another.
+
+  `scripts/release-mcp.sh` now signs with an explicit `--identifier`, rebuilds
+  the wrapper's requirement string from the wrapper's own source, and fails the
+  release if the two disagree or if the signed binary does not satisfy them. An
+  earlier version of this check only re-verified the binary it had just signed
+  — which is trivially self-consistent — so a product rename would have shipped
+  clean and then bricked every existing install.
+
+  A locally built binary (`scripts/install.sh`) is ad-hoc signed and the gate
+  refuses it. That is the intended posture, but it broke a workflow this file
+  documents, so there is a deliberate opt-out: set `BESTASR_MCP_ALLOW_UNSIGNED=1`
+  and the wrapper runs it with a warning on every spawn. It is an environment
+  variable rather than anything auto-detected, because every "this is a dev
+  build" signal on disk is writable by whoever could plant a malicious binary.
+
+  **Known limit, stated rather than implied**: the requirement pins who signed
+  and which program, not which *version*. A party who can serve release
+  metadata can replay an older, genuinely signed release; the tag is not
+  cryptographically bound to the artifact and the checksum is advisory.
+  Rollback protection needs signed release metadata and is not attempted here.
+
 ### Added
 
 - **Apple Speech backend (#121)**: `apple-speech` — the OS-native backend
