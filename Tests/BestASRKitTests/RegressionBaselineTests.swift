@@ -746,7 +746,7 @@ struct RegressionBaselineTests {
     /// Run `regression-gate.sh`'s meta pre-flight in isolation against a given
     /// baseline path and `BESTASR_BASELINE_META`, returning its exit status.
     /// Extracted from the script so the block cannot drift away from its test.
-    private func runMetaPreflight(baseline: String, meta: String) async throws -> (
+    private func runMetaPreflight(baseline: String, meta: String?) async throws -> (
         exit: Int32, output: String
     ) {
         let gate = try String(
@@ -755,7 +755,7 @@ struct RegressionBaselineTests {
         let lines = gate.components(separatedBy: "\n")
         guard
             let defLine = lines.firstIndex(where: { $0.hasPrefix("DEFAULT_BASELINE=") }),
-            let start = lines.firstIndex(where: { $0.hasPrefix("META=\"${BESTASR_BASELINE_META") }),
+            let start = lines.firstIndex(where: { $0.hasPrefix("IS_REPO_BASELINE=0") }),
             let end = lines.firstIndex(where: { $0.hasPrefix("CACHE_ROOT=") })
         else { throw CocoaError(.fileReadCorruptFile) }
         // `$0` must be the real script path: DEFAULT_BASELINE resolves the repo
@@ -834,6 +834,18 @@ struct RegressionBaselineTests {
                 baseline: alias, meta: tmp.appendingPathComponent("does-not-exist.json").path)
             #expect(r.exit != 0, "the repo baseline was not recognised as \(alias): \(r.output)")
         }
+
+        // …and without an explicit meta, an alias finds the repo's own.
+        let viaLink = try await runMetaPreflight(baseline: link.path, meta: nil)
+        #expect(viaLink.exit == 0, "\(viaLink.output)")
+
+        // A repeated key would silently replace the list a reader sees first.
+        let twice = tmp.appendingPathComponent("twice.json")
+        try #"{"corpora":["jfk","osr-harvard-1"],"corpora":["jfk"]}"#
+            .write(to: twice, atomically: true, encoding: .utf8)
+        let repeated = try await runMetaPreflight(baseline: real, meta: twice.path)
+        #expect(repeated.exit != 0)
+        #expect(repeated.output.contains("repeats a JSON key"), "\(repeated.output)")
 
         // The repo's meta describes the repo's baseline, not a file next to it.
         let borrowed = try await runMetaPreflight(

@@ -418,8 +418,8 @@ All notable changes to bestASR are documented here. The format follows
     about and then refused. The repo's own `baseline-meta.json` is no longer
     applied to an overridden baseline that happens to sit next to it.
 
-  Every guard was measured by deleting it on its own and counting the failed
-  assertions; none scored zero. **`scripts/mutation-check.sh`** repeats that
+  Nine guards were measured by deleting each and counting the failed assertions;
+  none scored zero. **`scripts/mutation-check.sh`** lists them and repeats the
   measurement: it works in a temporary git worktree, requires the unmodified
   tree to pass first, and fails if a guard scores zero.
 

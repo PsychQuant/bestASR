@@ -56,7 +56,15 @@ echo "regression gate: reference model = whisperkit/$MODEL, baseline = $BASELINE
 # proof of the "third cause" (model drift) and fails the gate BEFORE any
 # benchmark spends minutes producing a misleading accuracy diff. Unpinned
 # metas warn (TOFU): run scripts/pin-reference-model.sh to pin.
-META="${BESTASR_BASELINE_META:-$(dirname "$BASELINE")/baseline-meta.json}"
+#
+# Which baseline is running is decided by file identity (-ef), not by comparing
+# path strings: a relative path or a symlink to the repo's own file is still the
+# repo's own file, and its meta is the one next to the real file.
+IS_REPO_BASELINE=0
+if [ "$BASELINE" -ef "$DEFAULT_BASELINE" ]; then IS_REPO_BASELINE=1; fi
+META_DIR=$(dirname "$BASELINE")
+if [ "$IS_REPO_BASELINE" = 1 ]; then META_DIR=$(dirname "$DEFAULT_BASELINE"); fi
+META="${BESTASR_BASELINE_META:-$META_DIR/baseline-meta.json}"
 
 # The compare stage is a stdin filter: it cannot know whether the payload it was
 # handed is the whole sweep, so when no expected-corpus anchor arrives it prints
@@ -72,13 +80,9 @@ META="${BESTASR_BASELINE_META:-$(dirname "$BASELINE")/baseline-meta.json}"
 # to skip that whole block with no message at all. Two verdict-critical inputs now
 # live in this file; neither may vanish quietly.
 #
-# Which baseline is running is decided by file identity (-ef), not by comparing
-# path strings: a relative path or a symlink to the repo's own file is still the
-# repo's own file. The validated list is written to $TMP/anchor.json and the
+# The validated list is written to $TMP/anchor.json and the
 # assembler below reads ONLY that snapshot, so what was checked here is what gets
 # compared, even if the meta file changes while the benchmarks run.
-IS_REPO_BASELINE=0
-if [ "$BASELINE" -ef "$DEFAULT_BASELINE" ]; then IS_REPO_BASELINE=1; fi
 META_PROBLEM=""
 if [ ! -f "$META" ]; then
   META_PROBLEM="missing at $META"
@@ -88,8 +92,13 @@ elif [ "$IS_REPO_BASELINE" = 0 ] && [ "$META" -ef "$(dirname "$DEFAULT_BASELINE"
   META_PROBLEM="belongs to the repo baseline, not to $BASELINE"
 elif ! /usr/bin/python3 -c "
 import json, sys
+def once(pairs):
+    keys = [k for k, _ in pairs]
+    if len(set(keys)) != len(keys):
+        sys.exit('repeats a JSON key')
+    return dict(pairs)
 try:
-    meta = json.load(open(sys.argv[1]))
+    meta = json.load(open(sys.argv[1]), object_pairs_hook=once)
 except Exception as e:
     sys.exit(f'unreadable ({e.__class__.__name__})')
 if not isinstance(meta, dict):

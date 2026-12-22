@@ -95,4 +95,4 @@ if [ "$FAILED" = "1" ]; then
   echo "  or it needs a test that can tell it from its absence." >&2
   exit 1
 fi
-echo "✓ every guard is load-bearing."
+echo "✓ every guard listed above is load-bearing."
