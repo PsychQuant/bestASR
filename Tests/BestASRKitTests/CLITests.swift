@@ -113,6 +113,7 @@ struct RecommendCommandTests {
     /// unconditional SHALL until this test existed; the tightening that caught
     /// the same error for `measured` could not see it, because every other
     /// fixture in this file injects a detector that always resolves.
+    // spectra-scenario: cli / conditional keys are absent rather than null / no benchmark record and no detected language
     @Test func `language and measured are absent when neither resolves`() async throws {
         struct FailingDetector: AudioLanguageDetecting {
             func detectLanguage(audioPath: String) async throws -> String {
@@ -729,6 +730,39 @@ struct RouterWarningVisibilityTests {
     }
 }
 
+private final class ProbeAnchor: NSObject {}
+
+/// Runs `bestasr-diagnostics-probe` through the shared runner.
+///
+/// `redirect` is a shell redirection applied to the probe, for the cases where
+/// its streams are not two separate pipes. `status` is 0 for a clean exit and
+/// the signal number when a signal ended the probe.
+private func runDiagnosticsProbe(
+    _ arguments: [String], environment: [String: String]? = nil,
+    setup: String = "", redirect: String = "", cwd: URL? = nil
+) async throws -> (status: Int32, out: String, err: String) {
+    // The products directory, via the loaded test bundle. `Bundle.main` and
+    // `argv[0]` both point into the toolchain's `swiftpm-testing-helper`, not
+    // the build, and `Bundle.allBundles` is populated lazily enough that
+    // scanning it first can miss the `.xctest` entry entirely — measured.
+    let probe = Bundle(for: ProbeAnchor.self).bundleURL
+        .deletingLastPathComponent()
+        .appendingPathComponent("bestasr-diagnostics-probe").path
+    try #require(
+        FileManager.default.isExecutableFile(atPath: probe),
+        """
+        \(probe) is missing. It is a test fixture built by the package \
+        (target `bestasr-diagnostics-probe`, a dependency of this test target); \
+        if it is absent the build is not what this test assumes.
+        """)
+    let result = try await SubprocessRunner.run(
+        executable: "/bin/sh",
+        arguments: ["-c", "\(setup)\nexec \"$@\" \(redirect)", "sh", probe] + arguments,
+        timeout: 60, backend: "diagnostics-probe", environment: environment,
+        currentDirectory: cwd)
+    return (result.0, result.1, result.2)
+}
+
 /// The behavioural half of link 6: that `report`'s stream *defaults* — the two
 /// values the CLI actually relies on, since it passes neither — really put
 /// diagnostics on fd 2 and the success line on fd 1 in a real process.
@@ -748,51 +782,16 @@ struct RouterWarningVisibilityTests {
 /// way is shown by the tests that run the command body, further down.
 struct TranscribeDiagnosticsDefaultStreamTests {
 
-    private final class Anchor: NSObject {}
-
-    /// The products directory, via the loaded test bundle. `Bundle.main` and
-    /// `argv[0]` both point into the toolchain's `swiftpm-testing-helper`, not
-    /// the build, and `Bundle.allBundles` is populated lazily enough that
-    /// scanning it first can miss the `.xctest` entry entirely — measured.
-    private var probeURL: URL {
-        Bundle(for: Anchor.self).bundleURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("bestasr-diagnostics-probe")
-    }
-
     private func runProbe(
         explain: Bool, explanation: String = "", warnings: [String] = []
-    ) throws -> (out: String, err: String, status: Int32) {
-        let probe = probeURL
-        try #require(
-            FileManager.default.isExecutableFile(atPath: probe.path),
-            """
-            \(probe.path) is missing. It is a test fixture built by the package \
-            (target `bestasr-diagnostics-probe`, a dependency of this test target); \
-            if it is absent the build is not what this test assumes.
-            """)
-
-        let process = Process()
-        process.executableURL = probe
-        process.arguments =
-            ["report", explain ? "1" : "0", "/tmp/idd136-probe.txt", "txt", explanation] + warnings
-        let outPipe = Pipe(), errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-        try process.run()
-        // Read before waiting. Sequential reads are safe only because the
-        // payload is a few hundred bytes, far under the pipe buffer; a larger
-        // fixture would need concurrent draining to avoid deadlock.
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return (
-            String(decoding: outData, as: UTF8.self), String(decoding: errData, as: UTF8.self),
-            process.terminationStatus)
+    ) async throws -> (out: String, err: String, status: Int32) {
+        let run = try await runDiagnosticsProbe(
+            ["report", explain ? "1" : "0", "/tmp/idd136-probe.txt", "txt", explanation] + warnings)
+        return (run.out, run.err, run.status)
     }
 
-    @Test func `with no streams passed, warnings reach fd 2 and the success line fd 1`() throws {
-        let (out, err, status) = try runProbe(
+    @Test func `with no streams passed, warnings reach fd 2 and the success line fd 1`() async throws {
+        let (out, err, status) = try await runProbe(
             explain: false, warnings: ["backend 'x' is unavailable; selecting automatically"])
 
         #expect(status == 0, "the probe exited \(status); its output no longer describes a clean run")
@@ -813,8 +812,8 @@ struct TranscribeDiagnosticsDefaultStreamTests {
             """)
     }
 
-    @Test func `with no streams passed, the explanation reaches fd 2 as well`() throws {
-        let (out, err, status) = try runProbe(
+    @Test func `with no streams passed, the explanation reaches fd 2 as well`() async throws {
+        let (out, err, status) = try await runProbe(
             explain: true, explanation: "Selected whisperkit because …")
 
         #expect(status == 0, "the probe exited \(status)")
@@ -845,14 +844,6 @@ struct TranscribeDiagnosticsDefaultStreamTests {
 /// is not a property that survives.
 struct TranscribeCommandWiringTests {
 
-    private final class Anchor: NSObject {}
-
-    private var probeURL: URL {
-        Bundle(for: Anchor.self).bundleURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("bestasr-diagnostics-probe")
-    }
-
     /// Where the command's two streams go.
     private enum Stdio {
         case pipes
@@ -865,59 +856,38 @@ struct TranscribeCommandWiringTests {
 
     private func runTranscribe(
         _ args: [String], engineError: String? = nil, stdio: Stdio = .pipes
-    ) throws -> (out: String, err: String, status: Int32, dir: URL) {
+    ) async throws -> (out: String, err: String, status: Int32, dir: URL) {
         let dir = try makeTempDir()
         let audio = try makeWavFile(in: dir)
-        let probe = probeURL
-        try #require(FileManager.default.isExecutableFile(atPath: probe.path), "\(probe.path) is missing")
-
-        let process = Process()
-        process.executableURL = probe
-        process.arguments =
-            ["transcribe", dir.appendingPathComponent("store").path, "--", audio]
-            + ["--output", dir.appendingPathComponent("out.txt").path] + args
         // An injection left in the caller's environment must not reach the runs
         // that are supposed to succeed.
         var env = ProcessInfo.processInfo.environment
         env["BESTASR_PROBE_ENGINE_ERROR_FILE"] = nil
         if let engineError {
             // Through a file, not the environment: the payload under test has an
-            // embedded NUL and `environ` entries are NUL-terminated C strings —
-            // `Process` aborts with an uncaught NSException trying to form one.
+            // embedded NUL and `environ` entries are NUL-terminated C strings.
             let errFile = dir.appendingPathComponent("engine-error.bin")
             try Data(engineError.utf8).write(to: errFile)
             env["BESTASR_PROBE_ENGINE_ERROR_FILE"] = errFile.path
         }
-        process.environment = env
-        let outPipe = Pipe(), errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-        let merged = dir.appendingPathComponent("merged.log")
+        let setup: String, redirect: String
         switch stdio {
-        case .pipes: break
-        case .deadStderr: try errPipe.fileHandleForReading.close()
-        case .oneFile:
-            FileManager.default.createFile(atPath: merged.path, contents: nil)
-            let file = try FileHandle(forWritingTo: merged)
-            process.standardOutput = file
-            process.standardError = file
+        case .pipes: (setup, redirect) = ("", "")
+        // A FIFO opened for writing whose only reader is then closed.
+        case .deadStderr:
+            setup = "mkfifo dead && exec 3<>dead && exec 4>dead && exec 3<&-"
+            redirect = "2>&4 4>&-"
+        case .oneFile: (setup, redirect) = ("", ">merged.log 2>&1")
         }
-        try process.run()
-        var outData = Data(), errData = Data()
-        if stdio != .oneFile {
-            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        }
-        if stdio == .pipes {
-            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-        }
-        process.waitUntilExit()
-        if stdio == .oneFile { outData = try Data(contentsOf: merged) }
-        // A signal is reported as 128 + n, the way a shell shows it.
-        let status =
-            process.terminationStatus + (process.terminationReason == .uncaughtSignal ? 128 : 0)
-        return (
-            String(decoding: outData, as: UTF8.self), String(decoding: errData, as: UTF8.self),
-            status, dir)
+        let run = try await runDiagnosticsProbe(
+            ["transcribe", dir.appendingPathComponent("store").path, "--", audio]
+                + ["--output", dir.appendingPathComponent("out.txt").path] + args,
+            environment: env, setup: setup, redirect: redirect, cwd: dir)
+        let out =
+            stdio == .oneFile
+            ? try String(contentsOf: dir.appendingPathComponent("merged.log"), encoding: .utf8)
+            : run.out
+        return (out, run.err, run.status, dir)
     }
 
     /// The whole of #136 in one assertion: ask for a backend the fake does not
@@ -928,8 +898,9 @@ struct TranscribeCommandWiringTests {
     /// that drops `warnings`, an overridden `err:`, a hardcoded `explain:`, a
     /// deleted call, a decoy elsewhere in the file, or an unlabelled overload all
     /// look like: nothing on fd 2.
-    @Test func `the default path puts the substitution warning on fd 2`() throws {
-        let io = try runTranscribe(["--backend", "fluid-parakeet"])
+    // spectra-scenario: cli / a substituted backend is announced without --explain / fluid-parakeet is not installed
+    @Test func `the default path puts the substitution warning on fd 2`() async throws {
+        let io = try await runTranscribe(["--backend", "fluid-parakeet"])
         defer { try? FileManager.default.removeItem(at: io.dir) }
 
         #expect(io.status == 0, "the command exited \(io.status); fd 2 was: \(io.err)")
@@ -947,8 +918,8 @@ struct TranscribeCommandWiringTests {
             "fd 1 did not carry the success line: \(io.out.debugDescription)")
     }
 
-    @Test func `each stream carries only its own line`() throws {
-        let io = try runTranscribe(["--backend", "fluid-parakeet"])
+    @Test func `each stream carries only its own line`() async throws {
+        let io = try await runTranscribe(["--backend", "fluid-parakeet"])
         defer { try? FileManager.default.removeItem(at: io.dir) }
         // Separate descriptors cannot be compared for order, so this asserts the
         // property that is actually observable: each stream carries its own line
@@ -962,8 +933,9 @@ struct TranscribeCommandWiringTests {
     /// rendered. A `var explain: Bool { false }` that replaces the `@Flag`
     /// leaves the call site's text identical and is invisible to any source pin;
     /// here the parse fails and the probe exits 65.
-    @Test func `--explain is a real flag and switches the rendering`() throws {
-        let io = try runTranscribe(["--backend", "fluid-parakeet", "--explain"])
+    // spectra-scenario: cli / --explain carries the warnings inside its block / fluid-parakeet is not installed, explained
+    @Test func `--explain is a real flag and switches the rendering`() async throws {
+        let io = try await runTranscribe(["--backend", "fluid-parakeet", "--explain"])
         defer { try? FileManager.default.removeItem(at: io.dir) }
 
         #expect(
@@ -985,11 +957,12 @@ struct TranscribeCommandWiringTests {
 
     /// The default path never wrote to stderr before #136, so a caller whose
     /// stderr reader has gone away must still see a finished run succeed.
+    // spectra-scenario: cli / a stderr nobody reads does not fail the run / the reader has gone
     @Test(arguments: [[], ["--explain"]])
-    func `a stderr nobody reads does not fail a finished run`(extra: [String]) throws {
-        let io = try runTranscribe(["--backend", "fluid-parakeet"] + extra, stdio: .deadStderr)
+    func `a stderr nobody reads does not fail a finished run`(extra: [String]) async throws {
+        let io = try await runTranscribe(["--backend", "fluid-parakeet"] + extra, stdio: .deadStderr)
         defer { try? FileManager.default.removeItem(at: io.dir) }
-        #expect(io.status == 0, "exit \(io.status) — 141 is SIGPIPE")
+        #expect(io.status == 0, "status \(io.status) — 13 is SIGPIPE")
         #expect(io.out.hasPrefix("Wrote txt transcript to "))
     }
 
@@ -1001,12 +974,13 @@ struct TranscribeCommandWiringTests {
     /// The same property is what lets the diagnostics out when nobody reads
     /// stdout: SIGPIPE then comes at exit. That case has no test of its own,
     /// because flushing early lost them in only about 1 run in 100.
+    // spectra-scenario: cli / redirected output keeps its order / both streams in one file
     @Test(arguments: [[], ["--explain"]])
-    func `with both streams in one file the success line stays last`(extra: [String]) throws {
+    func `with both streams in one file the success line stays last`(extra: [String]) async throws {
         let args = ["--backend", "fluid-parakeet"] + extra
-        let apart = try runTranscribe(args)
+        let apart = try await runTranscribe(args)
         defer { try? FileManager.default.removeItem(at: apart.dir) }
-        let together = try runTranscribe(args, stdio: .oneFile)
+        let together = try await runTranscribe(args, stdio: .oneFile)
         defer { try? FileManager.default.removeItem(at: together.dir) }
 
         let written = together.dir.appendingPathComponent("out.txt").path
@@ -1017,8 +991,8 @@ struct TranscribeCommandWiringTests {
 
     /// A clean run says nothing on fd 2 — the property that makes the warning
     /// meaningful when it does appear.
-    @Test func `a clean run leaves fd 2 empty`() throws {
-        let io = try runTranscribe([])
+    @Test func `a clean run leaves fd 2 empty`() async throws {
+        let io = try await runTranscribe([])
         defer { try? FileManager.default.removeItem(at: io.dir) }
 
         #expect(io.status == 0)
@@ -1031,33 +1005,20 @@ struct TranscribeCommandWiringTests {
     /// could not tell them apart either, and an executed test inherits the same
     /// blind spot unless it walks both paths. A missing audio file raises
     /// `BestASRError.usage`; the engine stub raises `TranscriptionError`.
-    @Test func `a usage failure also reports on fd 2`() throws {
+    @Test func `a usage failure also reports on fd 2`() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let probe = probeURL
-        try #require(FileManager.default.isExecutableFile(atPath: probe.path))
-
-        let process = Process()
-        process.executableURL = probe
-        process.arguments = [
+        let run = try await runDiagnosticsProbe([
             "transcribe", dir.appendingPathComponent("store").path, "--",
             dir.appendingPathComponent("does-not-exist.wav").path,
-        ]
-        let outPipe = Pipe(), errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-        try process.run()
-        let out = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        let err = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
-
-        #expect(process.terminationStatus == 2, "expected the usage exit code")
+        ])
+        #expect(run.status == 2, "expected the usage exit code")
         #expect(
-            err.hasPrefix("error: "),
-            "fd 2 did not carry the usage error: \(err.debugDescription)")
+            run.err.hasPrefix("error: "),
+            "fd 2 did not carry the usage error: \(run.err.debugDescription)")
         #expect(
-            !out.contains("error:"),
-            "the error line reached fd 1: \(out.debugDescription)")
+            !run.out.contains("error:"),
+            "the error line reached fd 1: \(run.out.debugDescription)")
     }
 
     /// The typed-failure channel: still on fd 2, still through `ConsoleLine`.
@@ -1067,8 +1028,8 @@ struct TranscribeCommandWiringTests {
     /// and swallows the terminator. Reverting that line to `fputs`, or sending
     /// it to stdout, both show up here as bytes in the wrong shape or the wrong
     /// place — neither is visible to a test of the writer alone.
-    @Test func `a typed failure reports on fd 2 without truncating at a NUL`() throws {
-        let io = try runTranscribe([], engineError: "adapter exited 3: boom\u{0}TRAILING-DETAIL")
+    @Test func `a typed failure reports on fd 2 without truncating at a NUL`() async throws {
+        let io = try await runTranscribe([], engineError: "adapter exited 3: boom\u{0}TRAILING-DETAIL")
         defer { try? FileManager.default.removeItem(at: io.dir) }
 
         #expect(io.status == 1, "expected the mapped exit code, got \(io.status)")
