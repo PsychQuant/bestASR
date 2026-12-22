@@ -365,7 +365,7 @@ tests:
 ---
 ### Requirement: Non-zero exit on failure
 
-The CLI SHALL exit with a non-zero status and print a clear message when the audio file is missing, the format is unsupported, or no backend is available. The exit status SHALL be the same when that message cannot be written because standard error is closed or its reader has exited; the message is then lost.
+The CLI SHALL exit with a non-zero status and print a clear message when the audio file is missing, the format is unsupported, or no backend is available. The exit status SHALL be the same when writing that message fails for any reason; the message is then lost. While it writes the message, and only then, the process SHALL ignore SIGPIPE; afterwards it SHALL restore the previous action.
 
 #### Scenario: missing audio file fails clearly
 
@@ -379,7 +379,7 @@ The CLI SHALL exit with a non-zero status and print a clear message when the aud
 
 ##### Example: two commands and two kinds of failure
 
-- **GIVEN** standard error is closed, and again standard error is a pipe with no reader
+- **GIVEN** standard error is in turn closed, a pipe with no reader, and `/dev/null` opened for reading
 - **WHEN** `transcribe` runs with an engine that fails with the message `boom`, and `bestasr benchmark missing.wav --reference missing.srt` runs with neither file present
 - **THEN** the first exits with status 1 and the second with status 2
 
@@ -435,7 +435,7 @@ code:
 ---
 ### Requirement: transcribe reports router warnings without being asked
 
-When a `bestasr transcribe` run completes, the command SHALL write the line `Wrote <format> transcript to <path>` to standard output and nothing else there. Without `--explain` it SHALL write each router warning to standard error, prefixed `warning: ` and followed by a line break, and SHALL write nothing to standard error of its own when there is no warning. With `--explain` it SHALL write the explanation block, which contains every warning exactly once, and SHALL NOT also write warnings prefixed `warning: `. When standard output is a terminal the success line SHALL be written before the diagnostics; otherwise it SHALL be written after them, whatever the buffering of the stream. When these diagnostics cannot be written because standard error is closed or its reader has exited, and standard output can be written, the run SHALL still exit with status 0; the diagnostics are lost.
+When a `bestasr transcribe` run completes, the command SHALL write the line `Wrote <format> transcript to <path>` to standard output and nothing else there. Without `--explain` it SHALL write each router warning to standard error, prefixed `warning: ` and followed by a line break, and SHALL write nothing to standard error of its own when there is no warning. With `--explain` it SHALL write the explanation block, which contains every warning exactly once, and SHALL NOT also write warnings prefixed `warning: `. When standard output is a terminal the success line SHALL be written before the diagnostics; otherwise it SHALL be written after them, whatever the buffering of the stream. These diagnostics are best effort: when writing them fails for any reason and standard output can be written, the run SHALL still exit with status 0, and what was not written is lost without a retry. While it writes them, and only then, the process SHALL ignore SIGPIPE; afterwards it SHALL restore the previous action.
 
 #### Scenario: a substituted backend is announced without --explain
 
@@ -473,14 +473,14 @@ When a `bestasr transcribe` run completes, the command SHALL write the line `Wro
 - **WHEN** the user runs `bestasr transcribe a.wav --backend fluid-parakeet > log 2>&1`, with or without `--explain`
 - **THEN** `log` holds what standard error alone carries in a separate run, followed by the success line
 
-#### Scenario: a stderr nobody reads does not fail the run
+#### Scenario: an unwritable stderr does not fail the run
 
-- **WHEN** the reader of standard error has exited before the diagnostics are written
+- **WHEN** the run completes and standard error cannot be written
 - **THEN** the transcript is written and the command exits with status 0
 
-##### Example: the reader has gone
+##### Example: no reader, closed, and read-only
 
-- **GIVEN** standard error is a pipe with no reader and only `whisperkit` is available
+- **GIVEN** only `whisperkit` is available, and standard error is in turn a pipe with no reader, closed, and `/dev/null` opened for reading
 - **WHEN** the user runs `bestasr transcribe a.wav --backend fluid-parakeet`, with or without `--explain`
 - **THEN** the exit status is 0 and standard output carries the success line
 
@@ -499,9 +499,26 @@ When a `bestasr transcribe` run completes, the command SHALL write the line `Wro
 
 - **WHEN** the reader of standard output has exited and standard error is readable
 - **THEN** the diagnostics are written to standard error before the success line is attempted
+- **AND** that attempt ends the process with SIGPIPE
 
 ##### Example: the reader of stdout has gone
 
 - **GIVEN** standard output is a pipe with no reader and only `whisperkit` is available
 - **WHEN** the user runs `bestasr transcribe a.wav --backend fluid-parakeet`, with or without `--explain`
-- **THEN** standard error carries the same text as in a run whose standard output is read
+- **THEN** standard error carries the same text as in a run whose standard output is read, and SIGPIPE ends the process, whether standard output is buffered or not
+
+---
+### Requirement: the diagnostics probe is not distributed
+
+The package contains the executable target `bestasr-diagnostics-probe`, which the tests run; a whole-package build compiles it. It SHALL NOT be a product of the package, and the scripts under `scripts/` SHALL NOT build, install, or release it.
+
+#### Scenario: the probe is not distributed
+
+- **WHEN** the package is installed or released with the scripts under `scripts/`
+- **THEN** the probe is neither compiled for release nor delivered
+
+##### Example: the manifest and the scripts
+
+- **GIVEN** the repository at this commit
+- **WHEN** the product list of `Package.swift` and the shell scripts under `scripts/` are read
+- **THEN** neither names `bestasr-diagnostics-probe` outside a comment, and every `swift build -c release` line names a product
