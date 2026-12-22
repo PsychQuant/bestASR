@@ -365,63 +365,23 @@ tests:
 ---
 ### Requirement: Non-zero exit on failure
 
-The CLI SHALL exit with a non-zero status and print a clear message when the audio file is missing, the format is unsupported, or no backend is available.
+The CLI SHALL exit with a non-zero status and print a clear message when the audio file is missing, the format is unsupported, or no backend is available. The exit status SHALL be the same when that message cannot be written because standard error is closed or its reader has exited; the message is then lost.
 
 #### Scenario: missing audio file fails clearly
 
 - **WHEN** the user runs `bestasr transcribe missing.mp3` and the file does not exist
 - **THEN** a clear error is printed and the process exits with a non-zero status
 
-<!-- @trace
-source: bestasr-mvp
-updated: 2026-07-01
-code:
-  - bestasr/engines/mlx_whisper_engine.py
-  - bestasr/output/srt.py
-  - bestasr/__init__.py
-  - bestasr/detect/language.py
-  - bestasr/detect/system.py
-  - bestasr/output/json_writer.py
-  - bestasr/router/profiles.py
-  - bestasr/utils/ffmpeg.py
-  - bestasr/output/txt.py
-  - bestasr/engines/faster_whisper_engine.py
-  - bestasr/models/requirements.py
-  - examples/diagnose.sh
-  - pyproject.toml
-  - README.md
-  - bestasr/detect/__init__.py
-  - bestasr/output/_timecode.py
-  - tests/conftest.py
-  - bestasr/cli.py
-  - bestasr/engines/__init__.py
-  - bestasr/models/__init__.py
-  - bestasr/output/__init__.py
-  - bestasr/router/recommendation.py
-  - bestasr/engines/base.py
-  - bestasr/detect/acceleration.py
-  - bestasr/models/registry.py
-  - bestasr/router/rules.py
-  - bestasr/engines/whisper_cpp_engine.py
-  - bestasr/output/vtt.py
-  - examples/recommend.sh
-  - bestasr/router/__init__.py
-  - bestasr/router/scorer.py
-  - bestasr/detect/audio.py
-  - bestasr/utils/__init__.py
-  - examples/basic_transcribe.sh
-  - bestasr/detect/hardware.py
-tests:
-  - tests/test_output_formats.py
-  - tests/test_router.py
-  - tests/test_audio_detection.py
-  - tests/test_fixtures.py
-  - tests/test_readme_examples.py
-  - tests/test_dataclasses.py
-  - tests/test_engines.py
-  - tests/test_hardware_detection.py
-  - tests/test_cli.py
--->
+#### Scenario: the exit status survives an unwritable stderr
+
+- **WHEN** a command fails and its error message cannot be written to standard error
+- **THEN** the process exits with the status of the failure
+
+##### Example: two commands and two kinds of failure
+
+- **GIVEN** standard error is closed, and again standard error is a pipe with no reader
+- **WHEN** `transcribe` runs with an engine that fails with the message `boom`, and `bestasr benchmark missing.wav --reference missing.srt` runs with neither file present
+- **THEN** the first exits with status 1 and the second with status 2
 
 ---
 ### Requirement: benchmark command
@@ -475,7 +435,7 @@ code:
 ---
 ### Requirement: transcribe reports router warnings without being asked
 
-When a `bestasr transcribe` run completes, the command SHALL write the line `Wrote <format> transcript to <path>` to standard output and nothing else there. Without `--explain` it SHALL write each router warning to standard error, prefixed `warning: ` and followed by a line break, and SHALL write nothing to standard error of its own when there is no warning. With `--explain` it SHALL write the explanation block, which contains every warning exactly once, and SHALL NOT also write warnings prefixed `warning: `. When standard output is a terminal the success line SHALL be written before the diagnostics; otherwise it SHALL be written after them, whatever the buffering of the stream. When standard error cannot be written but standard output can, a completed run SHALL still exit with status 0 and a failed run SHALL still exit with the status of its failure; the lines themselves are lost.
+When a `bestasr transcribe` run completes, the command SHALL write the line `Wrote <format> transcript to <path>` to standard output and nothing else there. Without `--explain` it SHALL write each router warning to standard error, prefixed `warning: ` and followed by a line break, and SHALL write nothing to standard error of its own when there is no warning. With `--explain` it SHALL write the explanation block, which contains every warning exactly once, and SHALL NOT also write warnings prefixed `warning: `. When standard output is a terminal the success line SHALL be written before the diagnostics; otherwise it SHALL be written after them, whatever the buffering of the stream. When these diagnostics cannot be written because standard error is closed or its reader has exited, and standard output can be written, the run SHALL still exit with status 0; the diagnostics are lost.
 
 #### Scenario: a substituted backend is announced without --explain
 
@@ -538,21 +498,10 @@ When a `bestasr transcribe` run completes, the command SHALL write the line `Wro
 #### Scenario: a stdout nobody reads does not lose the diagnostics
 
 - **WHEN** the reader of standard output has exited and standard error is readable
-- **THEN** the diagnostics are written to standard error in full
+- **THEN** the diagnostics are written to standard error before the success line is attempted
 
 ##### Example: the reader of stdout has gone
 
 - **GIVEN** standard output is a pipe with no reader and only `whisperkit` is available
 - **WHEN** the user runs `bestasr transcribe a.wav --backend fluid-parakeet`, with or without `--explain`
 - **THEN** standard error carries the same text as in a run whose standard output is read
-
-#### Scenario: a failed run keeps its exit status
-
-- **WHEN** a run fails and standard error is closed or has no reader
-- **THEN** the exit status is the one the failure maps to
-
-##### Example: stderr cannot be written and the engine fails
-
-- **GIVEN** an engine that fails with the message `boom`
-- **WHEN** the user runs `bestasr transcribe a.wav` with standard error closed, and again with standard error a pipe with no reader
-- **THEN** both runs exit with status 1
