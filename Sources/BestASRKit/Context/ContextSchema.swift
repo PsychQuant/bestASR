@@ -48,11 +48,14 @@ public struct ContextDocument: Codable, Sendable, Equatable {
     }
 
     /// A file without `version` predates the field and is read as version 1
-    /// (#209): early context-ingest runs wrote v1 documents without it.
+    /// (#209): early context-ingest runs wrote v1 documents without it. Only an
+    /// absent key qualifies — an explicit `null` is a malformed value, so it is
+    /// decoded as an Int and refused like any other wrong type.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        version = try container.decodeIfPresent(Int.self, forKey: .version)
-            ?? ContextDocument.supportedVersion
+        version = container.contains(.version)
+            ? try container.decode(Int.self, forKey: .version)
+            : ContextDocument.supportedVersion
         language = try container.decodeIfPresent(String.self, forKey: .language)
         terms = try container.decodeIfPresent([String].self, forKey: .terms)
         names = try container.decodeIfPresent([Name].self, forKey: .names)
@@ -71,18 +74,22 @@ public struct ContextDocument: Codable, Sendable, Equatable {
             throw BestASRError.usage(
                 "cannot parse \(fileName): \(describe(error)); "
                     + "expected a version-\(supportedVersion) context document. "
-                    + "To transcribe without it, pass another folder as the context directory "
-                    + "(--context-dir, or context_dir over MCP)"
+                    + otherDirectoryHint
             )
         }
         guard document.version == supportedVersion else {
             throw BestASRError.usage(
                 "\(fileName) declares version \(document.version); "
-                    + "version \(supportedVersion) is supported"
+                    + "version \(supportedVersion) is supported. " + otherDirectoryHint
             )
         }
         return document
     }
+
+    /// The way out when a context.json cannot be used (#209).
+    private static let otherDirectoryHint =
+        "To transcribe without it, pass another folder as the context directory "
+        + "(--context-dir, or context_dir over MCP)"
 
     /// Say which field is at fault. Foundation's own description of a
     /// missing key reads "The data couldn't be read because it is missing.",

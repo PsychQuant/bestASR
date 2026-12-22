@@ -46,7 +46,7 @@ code:
 ---
 ### Requirement: Load and validate the context.json schema
 
-The system SHALL load `context.json` from the resolved directory and validate it: version 1 is the supported value, and a file without `version` SHALL be read as version 1 (files written before the field existed); `language`, `terms`, `names` (objects with `name`, optional `aliases`, optional `role`), `phrases`, and `notes` are optional. An unknown version or a malformed file SHALL produce a clear usage error naming the file; when a field is missing or has the wrong type, the error SHALL name that field, and it SHALL say that another context directory can be passed to transcribe without the file. The `notes` field SHALL NOT contribute to the rendered prompt.
+The system SHALL load `context.json` from the resolved directory and validate it: version 1 is the supported value, and a file without `version` SHALL be read as version 1 (files written before the field existed), while an explicit `null` SHALL be refused like any other wrong type; `language`, `terms`, `names` (objects with `name`, optional `aliases`, optional `role`), `phrases`, and `notes` are optional. An unknown version or a malformed file SHALL produce a clear usage error naming the file; when a field is missing or has the wrong type, the error SHALL name that field, and it SHALL say that another context directory can be passed to transcribe without the file. The `notes` field SHALL NOT contribute to the rendered prompt.
 
 #### Scenario: Valid v1 file loads
 

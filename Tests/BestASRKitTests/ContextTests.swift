@@ -55,6 +55,28 @@ struct ContextSchemaTests {
         #expect(doc.phrases == ["beta gamma"])
     }
 
+    @Test func `An explicit null version is refused, not read as version 1`() {
+        // Only an absent key is an early v1 file; null is a malformed value.
+        do {
+            _ = try ContextDocument.load(
+                data: Data(#"{"version": null, "terms": ["alpha"]}"#.utf8), fileName: "context.json")
+            Issue.record("expected a usage error")
+        } catch let error as BestASRError {
+            #expect((error.errorDescription ?? "").contains("`version`"))
+        } catch { Issue.record("unexpected error type: \(error)") }
+    }
+
+    @Test func `An unsupported version also says how to transcribe without the file`() {
+        do {
+            _ = try ContextDocument.load(data: Data(#"{"version": 99}"#.utf8), fileName: "context.json")
+            Issue.record("expected a usage error")
+        } catch let error as BestASRError {
+            let message = error.errorDescription ?? ""
+            #expect(message.contains("99"))
+            #expect(message.contains("context_dir"))
+        } catch { Issue.record("unexpected error type: \(error)") }
+    }
+
     @Test func `A missing field is named in the error together with the file`() {
         do {
             _ = try ContextDocument.load(
