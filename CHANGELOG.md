@@ -128,8 +128,10 @@ All notable changes to bestASR are documented here. The format follows
   warning (#105), the cold-start memory-downgrade warnings and the
   unverified-model notice (#50).
 
-  - **`--explain` output is unchanged**, including its order after the success
-    line, and does not repeat the warnings outside the explanation block.
+  - **`--explain` output is unchanged** on a terminal, and does not repeat the
+    warnings outside the explanation block. With both streams redirected into
+    one file, the success line now comes first there too; it used to arrive last
+    because `print` buffers when stdout is not a terminal.
   - **The unverified-model notice (#50) is now in both `reason` and `warnings`**
     of a recommendation. It used to be in `reason` only, so the default path
     could not see it. The `reason` entry stays, so a client of the `recommend`
