@@ -29,16 +29,12 @@ import Foundation
 /// Converting them is a separate change with its own risk; what is fixed here
 /// is the channel #136 promoted to the default path, not the class.
 ///
-/// The write and the flush results are both ignored, and SIGPIPE is ignored
-/// while they run, on purpose: these are reporting channels, and a lost line
-/// beats a dead process holding a finished transcript, or a failed run that
-/// loses its exit code. The honest cost is that when stderr is closed or its
-/// reader has gone, the line is lost and only the exit status is left.
-/// Short writes are not retried — a full or quota'd filesystem can truncate a
-/// line so that it still reads as complete.
+/// The write and the flush results are both ignored, on purpose: these are
+/// reporting channels, and a lost line beats a dead process holding a finished
+/// transcript. Short writes are not retried (#150). A pipe whose reader has
+/// gone still raises SIGPIPE; the CLI decides what to do about that signal
+/// (`ignoringSIGPIPE` in BestASRCLICore), not this library.
 public enum ConsoleLine {
-
-    private static let sigpipeLock = NSLock()
 
     /// Writes `text` verbatim as UTF-8 bytes, then flushes.
     ///
@@ -48,15 +44,6 @@ public enum ConsoleLine {
     public static func write(_ text: String, to stream: UnsafeMutablePointer<FILE>) {
         var bytes = Array(text.utf8)
         guard !bytes.isEmpty else { return }
-        // Ignored for this process only. `F_SETNOSIGPIPE` would change the open
-        // file, which other processes can share. The lock keeps two callers
-        // from restoring each other's setting.
-        sigpipeLock.lock()
-        let previous = signal(SIGPIPE, SIG_IGN)
-        defer {
-            signal(SIGPIPE, previous)
-            sigpipeLock.unlock()
-        }
         _ = fwrite(&bytes, 1, bytes.count, stream)
         fflush(stream)
     }

@@ -82,8 +82,8 @@ public enum TranscribeDiagnostics {
         out: UnsafeMutablePointer<FILE> = stdout,
         err: UnsafeMutablePointer<FILE> = destination
     ) {
-        // Not through `ConsoleLine`: a stdout nobody reads still ends the run
-        // with SIGPIPE, as for any command in a pipeline.
+        // Off a terminal the success line is left to the flush at exit, so a
+        // stdout nobody reads still ends the run with SIGPIPE there.
         let success = "Wrote \(outcome.format) transcript to \(outcome.outputPath)\n"
         if isatty(fileno(out)) != 0 {
             fputs(success, out)

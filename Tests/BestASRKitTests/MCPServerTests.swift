@@ -2,6 +2,7 @@ import Foundation
 import MCP
 import Testing
 
+@testable import BestASRKit
 @testable import BestASRMCPCore
 
 /// spec mcp-surface (#80): tool surface + loud errors.
@@ -68,6 +69,29 @@ struct MCPServerTests {
         // still serving: a second call works
         let second = await server.execute(name: "list_models", arguments: [:])
         #expect(second.isError == false)
+    }
+
+    // spectra-scenario: mcp-surface / recommend returns the CLI's object / the tool and the command side by side
+    @Test func `recommend returns exactly the CLI's JSON object`() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let audio = try makeWavFile(in: dir)
+        let core = CommandCore(
+            engines: [MockEngine.fixed(.whisperKit)], detect: { Fixtures.m5Max },
+            store: BenchmarkStore(directory: dir.appendingPathComponent("store")))
+        let result = await BestASRMCPServer(core: core).execute(
+            name: "recommend",
+            arguments: ["audio_path": .string(audio), "language": .string("zh")])
+        guard case .text(let text, _, _) = result.content.first else {
+            Issue.record("expected text content"); return
+        }
+        let expected = try await core.recommendJSON(
+            audioPath: audio,
+            selection: SelectionRequest(
+                profileName: "auto", backendOverride: nil, modelOverride: nil,
+                requestedLanguage: "zh"))
+        #expect(result.isError == false)
+        #expect(text == expected)
     }
 
     /// #86 async job mode: async:true returns a job id immediately (the work

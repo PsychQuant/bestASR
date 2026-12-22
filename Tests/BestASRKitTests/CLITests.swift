@@ -714,33 +714,32 @@ struct RouterWarningVisibilityTests {
 
 private final class ProbeAnchor: NSObject {}
 
-/// Runs `bestasr-diagnostics-probe` through the shared runner.
+/// Runs one of the package's executables through the shared runner.
 ///
-/// `redirect` is a shell redirection applied to the probe, for the cases where
-/// its streams are not two separate pipes. `status` is 0 for a clean exit and
-/// the signal number when a signal ended the probe.
-private func runDiagnosticsProbe(
-    _ arguments: [String], environment: [String: String]? = nil,
+/// `redirect` is a shell redirection applied to it, for the cases where its
+/// streams are not two separate pipes. The shell stays the parent, so `status`
+/// is what `$?` shows: an exit code, or 128 + n when signal n ended it.
+private func runExecutable(
+    _ name: String = "bestasr-diagnostics-probe", arguments: [String], environment: [String: String]? = nil,
     setup: String = "", redirect: String = "", cwd: URL? = nil
 ) async throws -> (status: Int32, out: String, err: String) {
     // The products directory, via the loaded test bundle. `Bundle.main` and
     // `argv[0]` both point into the toolchain's `swiftpm-testing-helper`, not
     // the build, and `Bundle.allBundles` is populated lazily enough that
     // scanning it first can miss the `.xctest` entry entirely — measured.
-    let probe = Bundle(for: ProbeAnchor.self).bundleURL
+    let executable = Bundle(for: ProbeAnchor.self).bundleURL
         .deletingLastPathComponent()
-        .appendingPathComponent("bestasr-diagnostics-probe").path
+        .appendingPathComponent(name).path
     try #require(
-        FileManager.default.isExecutableFile(atPath: probe),
+        FileManager.default.isExecutableFile(atPath: executable),
         """
-        \(probe) is missing. It is a test fixture built by the package \
-        (target `bestasr-diagnostics-probe`, a dependency of this test target); \
+        \(executable) is missing. It is a dependency of this test target, so \
         if it is absent the build is not what this test assumes.
         """)
     let result = try await SubprocessRunner.run(
         executable: "/bin/sh",
-        arguments: ["-c", "\(setup)\nexec \"$@\" \(redirect)", "sh", probe] + arguments,
-        timeout: 60, backend: "diagnostics-probe", environment: environment,
+        arguments: ["-c", "\(setup)\n\"$@\" \(redirect)\nexit $?", "sh", executable] + arguments,
+        timeout: 60, backend: name, environment: environment,
         currentDirectory: cwd)
     return (result.0, result.1, result.2)
 }
@@ -767,8 +766,8 @@ struct TranscribeDiagnosticsDefaultStreamTests {
     private func runProbe(
         explain: Bool, explanation: String = "", warnings: [String] = []
     ) async throws -> (out: String, err: String, status: Int32) {
-        let run = try await runDiagnosticsProbe(
-            ["report", explain ? "1" : "0", "/tmp/idd136-probe.txt", "txt", explanation] + warnings)
+        let run = try await runExecutable(
+            arguments: ["report", explain ? "1" : "0", "/tmp/idd136-probe.txt", "txt", explanation] + warnings)
         return (run.out, run.err, run.status)
     }
 
@@ -836,6 +835,19 @@ struct TranscribeCommandWiringTests {
         /// Both descriptors share one open file, the shell's `>f 2>&1`.
         /// Its content is returned as `out`.
         case oneFile
+
+        /// Shell lines to run first, and the redirection of the command.
+        var shell: (setup: String, redirect: String) {
+            // A FIFO opened for writing whose only reader is then closed.
+            let dead = "mkfifo dead && exec 3<>dead && exec 4>dead && exec 3<&-"
+            switch self {
+            case .pipes: return ("", "")
+            case .deadStdout: return (dead, ">&4 4>&-")
+            case .deadStderr: return (dead, "2>&4 4>&-")
+            case .closedStderr: return ("", "2>&-")
+            case .oneFile: return ("", ">merged.log 2>&1")
+            }
+        }
     }
 
     private func runTranscribe(
@@ -854,18 +866,9 @@ struct TranscribeCommandWiringTests {
             try Data(engineError.utf8).write(to: errFile)
             env["BESTASR_PROBE_ENGINE_ERROR_FILE"] = errFile.path
         }
-        let setup: String, redirect: String
-        switch stdio {
-        case .pipes: (setup, redirect) = ("", "")
-        // A FIFO opened for writing whose only reader is then closed.
-        case .deadStdout, .deadStderr:
-            setup = "mkfifo dead && exec 3<>dead && exec 4>dead && exec 3<&-"
-            redirect = (stdio == .deadStdout ? "1" : "2") + ">&4 4>&-"
-        case .closedStderr: (setup, redirect) = ("", "2>&-")
-        case .oneFile: (setup, redirect) = ("", ">merged.log 2>&1")
-        }
-        let run = try await runDiagnosticsProbe(
-            ["transcribe", dir.appendingPathComponent("store").path, "--", audio]
+        let (setup, redirect) = stdio.shell
+        let run = try await runExecutable(
+            arguments: ["transcribe", dir.appendingPathComponent("store").path, "--", audio]
                 + ["--output", dir.appendingPathComponent("out.txt").path] + args,
             environment: env, setup: setup, redirect: redirect, cwd: dir)
         let out =
@@ -944,7 +947,7 @@ struct TranscribeCommandWiringTests {
     /// stderr reader has gone away must still see a finished run succeed.
     /// The success line can still end the run with SIGPIPE, as for any command
     /// in a pipeline, but only once the diagnostics are out. The status also
-    /// shows that `ConsoleLine` put the SIGPIPE setting back.
+    /// shows that the command put the SIGPIPE action back.
     // spectra-scenario: cli / a stdout nobody reads does not lose the diagnostics / the reader of stdout has gone
     @Test(arguments: [[], ["--explain"]])
     func `a stdout nobody reads does not lose the diagnostics`(extra: [String]) async throws {
@@ -956,17 +959,29 @@ struct TranscribeCommandWiringTests {
 
         #expect(!read.err.isEmpty)
         #expect(unread.err == read.err)
-        #expect(unread.status == SIGPIPE)
+        #expect(unread.status == 128 + SIGPIPE)
     }
 
-    // spectra-scenario: cli / a failed run keeps its exit status / stderr cannot be written and the engine fails
+    // spectra-scenario: cli / the exit status survives an unwritable stderr / two commands and two kinds of failure
     @Test(arguments: [Stdio.deadStderr, .closedStderr])
-    fileprivate func `a failed run keeps its exit status when stderr cannot be written`(
+    fileprivate func `a failure keeps its exit status when stderr cannot be written`(
         stdio: Stdio
     ) async throws {
-        let io = try await runTranscribe([], engineError: "boom", stdio: stdio)
-        defer { try? FileManager.default.removeItem(at: io.dir) }
-        #expect(io.status == 1)
+        let engine = try await runTranscribe([], engineError: "boom", stdio: stdio)
+        defer { try? FileManager.default.removeItem(at: engine.dir) }
+        #expect(engine.status == 1)
+
+        // The installed executable, with a home of its own so that the
+        // developer's engine registry is not read.
+        var env = ProcessInfo.processInfo.environment
+        let home = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: home) }
+        env["CFFIXED_USER_HOME"] = home.path
+        let (setup, redirect) = stdio.shell
+        let usage = try await runExecutable(
+            "bestasr", arguments: ["benchmark", "missing.wav", "--reference", "missing.srt"],
+            environment: env, setup: setup, redirect: redirect, cwd: home)
+        #expect(usage.status == 2)
     }
 
     // spectra-scenario: cli / a stderr nobody reads does not fail the run / the reader has gone
@@ -974,7 +989,7 @@ struct TranscribeCommandWiringTests {
     func `a stderr nobody reads does not fail a finished run`(extra: [String]) async throws {
         let io = try await runTranscribe(["--backend", "fluid-parakeet"] + extra, stdio: .deadStderr)
         defer { try? FileManager.default.removeItem(at: io.dir) }
-        #expect(io.status == 0, "status \(io.status) — 13 is SIGPIPE")
+        #expect(io.status == 0, "status \(io.status) — 141 is SIGPIPE")
         #expect(io.out.hasPrefix("Wrote txt transcript to "))
     }
 
@@ -1014,7 +1029,7 @@ struct TranscribeCommandWiringTests {
     @Test func `a usage failure also reports on fd 2`() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let run = try await runDiagnosticsProbe([
+        let run = try await runExecutable(arguments: [
             "transcribe", dir.appendingPathComponent("store").path, "--",
             dir.appendingPathComponent("does-not-exist.wav").path,
         ])
@@ -1096,6 +1111,9 @@ struct TranscribeReportTests {
         let outcome = TranscribeOutcome(
             outputPath: "/tmp/x.srt", format: "srt", explanation: "", warnings: ["substituted"])
         TranscribeDiagnostics.report(outcome, explain: false, out: terminal, err: terminal)
+        // What was written is already in the terminal's queue. Non-blocking, so
+        // that a missing line fails the test instead of hanging it.
+        try #require(fcntl(primary, F_SETFL, O_NONBLOCK) == 0)
         var buffer = [UInt8](repeating: 0, count: 4096)
         let count = read(primary, &buffer, buffer.count)
         fclose(terminal)
@@ -1198,8 +1216,8 @@ struct ConsoleLineTests {
         #expect(try captured { ConsoleLine.write("", to: $0) }.isEmpty)
     }
 
-    /// That it flushes, which the SIGPIPE handling relies on: the previous
-    /// setting is back once `write` returns, so nothing may still be buffered.
+    /// That it flushes, which the CLI's SIGPIPE handling relies on: the signal
+    /// action is put back right after, so nothing may still be buffered.
     /// Every other test reads after `fclose`; this one reads a fully-buffered
     /// stream while it is still open, so only a real flush satisfies it.
     @Test func `write flushes, so the line is on disk before the stream closes`() throws {

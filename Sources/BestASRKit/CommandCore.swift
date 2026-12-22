@@ -295,8 +295,7 @@ public struct CommandCore: Sendable {
                 "  Data source:  \(rec.dataSource.rawValue)",
                 "Reason:",
             ]
-            lines += rec.reason.map { "  - \($0)" }
-            lines += rec.warnings.map { "  ! \($0)" }
+            lines += Self.explanationLines(for: rec)
         } catch let error as BestASRError {
             // diagnose still reports the environment when no backend is usable.
             lines.append("  \(error.errorDescription ?? "unavailable")")

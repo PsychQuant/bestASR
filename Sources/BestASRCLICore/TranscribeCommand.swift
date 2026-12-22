@@ -29,24 +29,36 @@ import Foundation
 // stayed with `benchmark` in the executable.
 extension HallucinationFilterMode: ExpressibleByArgument {}
 
+/// Runs `report` with SIGPIPE ignored, then puts the whole signal action back.
+///
+/// The CLI's last lines go to a stderr whose reader may have gone, and that
+/// must not replace the exit status of the run. This is the process's own
+/// setting, changed once the work is over; `F_SETNOSIGPIPE` would change the
+/// open file, which other processes can share.
+private func ignoringSIGPIPE(_ report: () -> Void) {
+    var ignore = sigaction()
+    ignore.__sigaction_u.__sa_handler = SIG_IGN
+    var previous = sigaction()
+    sigaction(SIGPIPE, &ignore, &previous)
+    report()
+    sigaction(SIGPIPE, &previous, nil)
+}
+
 /// Maps the two typed failures onto exit codes, and writes the one line the
 /// user sees when a run fails.
 public func runMapped(_ body: () async throws -> Void) async throws {
+    // `ConsoleLine`, not `fputs`: an external adapter's stderr goes verbatim
+    // into `TranscriptionError.message` (#51), so this line can carry a NUL.
+    func fail(_ message: String, status: Int32) -> ExitCode {
+        ignoringSIGPIPE { ConsoleLine.write("error: \(message)\n", to: stderr) }
+        return ExitCode(status)
+    }
     do {
         try await body()
     } catch let error as BestASRError {
-        // Same writer as the diagnostics channel. An intermediate version of
-        // this fix used `fputs` here — which stops the SIGABRT but truncates at
-        // an embedded NUL, and this is the channel where a NUL is *reachable*:
-        // an external adapter's stderr goes verbatim into
-        // `TranscriptionError.message`, and adapters are third-party programs
-        // (#51). See `ConsoleLine`.
-        ConsoleLine.write("error: \(error.errorDescription ?? "failed")\n", to: stderr)
-        throw ExitCode(error.exitCode)
+        throw fail(error.errorDescription ?? "failed", status: error.exitCode)
     } catch let error as TranscriptionError {
-        ConsoleLine.write(
-            "error: \(error.errorDescription ?? "transcription failed")\n", to: stderr)
-        throw ExitCode(1)
+        throw fail(error.errorDescription ?? "transcription failed", status: 1)
     }
 }
 
@@ -157,7 +169,7 @@ public struct Transcribe: AsyncParsableCommand {
             // descriptors, so a guard, a rebuilt payload, an overridden stream,
             // a hardcoded `explain:`, or a deleted call all show up as the
             // absence of bytes rather than as the absence of a string.
-            TranscribeDiagnostics.report(result, explain: explain)
+            ignoringSIGPIPE { TranscribeDiagnostics.report(result, explain: explain) }
         }
     }
 }
