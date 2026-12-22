@@ -474,8 +474,7 @@ public struct CommandCore: Sendable {
             "Selected \(rec.backend.rawValue) \(rec.model) (\(rec.quantization)) "
                 + "[\(rec.dataSource.rawValue)] because:"
         ]
-        explanation += rec.reason.map { "  - \($0)" }
-        explanation += rec.warnings.map { "  ! \($0)" }
+        explanation += Self.explanationLines(for: rec)
         if let context {
             explanation += Self.contextExplanation(context)
         }
@@ -488,6 +487,18 @@ public struct CommandCore: Sendable {
             explanation: explanation.joined(separator: "\n"),
             warnings: rec.warnings
         )
+    }
+
+    /// The reasons and warnings of the `--explain` block.
+    ///
+    /// A warning that is also present among the reasons (the #50 notice) is
+    /// printed once, in its original place and form: `--explain` output is
+    /// unchanged by #136.
+    static func explanationLines(for rec: ASRRecommendation) -> [String] {
+        rec.reason.map { "  - \($0)" }
+            + rec.warnings
+            .filter { !rec.reason.contains(Router.warningReasonPrefix + $0) }
+            .map { "  ! \($0)" }
     }
 
     static func derivedOutputPath(audioPath: String, format: OutputFormat) -> String {

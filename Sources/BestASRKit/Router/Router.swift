@@ -6,6 +6,9 @@ public enum Router {
     static let installGuidance =
         "install whisperkit models on demand (bundled) and whisper.cpp with: brew install whisper-cpp"
 
+    /// Marks a reason that is also surfaced as a warning (#136).
+    static let warningReasonPrefix = "warning: "
+
     public static func recommend(
         host: SystemInfo,
         profile: RouterProfile,
@@ -207,28 +210,21 @@ public enum Router {
                     + "using its catalog model '\(catalogFallback)'")
             if let row = ModelGrid.rows(backend: backend.rawValue, priorityCeiling: nil)
                 .first(where: { $0.size == catalogFallback }), !row.verified {
-                // WARNING, not a reason (#136 verify). Issue #136 names this
-                // notice among the ones that "were written to be seen. None is,
-                // by default" — and the first fix left it here, in `reasons`,
-                // while the record said it had been surfaced. The tell was the
-                // string: it began with the literal token "warning: " while
-                // living in the reasons array, which is the reason/warning
-                // conflation #136 exists to end, one layer below the CLI.
+                // In BOTH arrays, deliberately (#136). `warnings` is what the
+                // default path prints, and issue #136 names this notice among the
+                // ones a user must see without asking. The `reason` entry stays
+                // exactly as it was, because two readers already depend on it:
+                // `--explain`, which that issue requires to stay unchanged, and
+                // clients of the `recommend` JSON that read only `reason`.
+                // `CommandCore.explanationLines(for:)` skips a warning whose
+                // reason entry is already printed, so it is never shown twice.
                 //
-                // The prefix is gone because the CLI adds its own; a straight
-                // move would have rendered `warning: warning: '…' is unverified`.
-                //
-                // Contrast the quality-floor bypass notice above, which stays in
-                // `reasons` deliberately: `openspec/specs/asr-routing/spec.md` is
-                // normative that it belongs there and a scenario governs it, so
-                // moving that one would be a spec change, not a bug fix. That is
-                // why `cli/spec.md` describes the split as editorial rather than
-                // as a classification rule — read as a rule it would place the
-                // quality-floor notice ("output quality is not established") in
-                // `warnings`, contradicting `asr-routing`.
-                warnings.append(
+                // The warnings copy has no inline prefix because the CLI adds one.
+                let notice =
                     "'\(catalogFallback)' on \(backend.rawValue) is unverified "
-                        + "on this machine — quality is not established (#50)")
+                    + "on this machine — quality is not established (#50)"
+                reasons.append(warningReasonPrefix + notice)
+                warnings.append(notice)
             }
             model = catalogFallback
         }

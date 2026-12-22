@@ -3,37 +3,17 @@ import Foundation
 /// What a `transcribe` run tells the reader besides the transcript path, and
 /// where it goes (#136).
 ///
-/// This lives in the library rather than in `Sources/bestasr/` for one reason:
-/// the executable target has no test coverage at all, and #136's third
-/// acceptance line asks for *"a test [that] asserts the warning reaches stderr
-/// on the default path — the current suite would not have caught this."* The
-/// first fix satisfied that at the data layer (`TranscribeOutcome.warnings` is
-/// populated) and left the layer the bug actually lived in untested: deleting
-/// the CLI's entire printing branch kept the whole suite green, which is the
-/// same failure mode one level up.
+/// Three separate properties, each with its own test, because a test of one
+/// cannot see a regression in another:
 ///
-/// The split below is deliberate. `lines(for:explain:)` is pure, so the branch
-/// and the prefix are cheap to assert — but a test of it alone cannot see a
-/// regression that sends the same strings to *stdout*, which for anyone piping
-/// a transcript is #136 again. `emit(for:explain:to:)` adds the destination.
-///
-/// `report(_:explain:out:err:)` is what the CLI calls; `emit` has no production
-/// caller of its own. `report` exists because neither of the two above
-/// establishes that the CLI still calls any of this, or without an override, or
-/// before the success line. Those are properties of the *wiring*, and #136 was a
-/// wiring bug: a call-site `if explain` guard. Re-adding that guard restored the
-/// reported behaviour verbatim with the whole suite green, so `report` moves
-/// both statements behind one testable call and a source-level lock pins its
-/// position at the call site.
-///
-/// Three layers, and it took three rounds to notice they were not the same
-/// layer: *what* is rendered (`lines`), *where* it goes (`emit` + `destination`),
-/// and *whether the CLI invokes it* (`report` + the lock). A fourth was hiding
-/// between the third and the second — `report`'s stream **defaults**, which the
-/// CLI relies on by passing neither and which every test overrode. Changing
-/// `err:`'s default alone put every warning on stdout with the whole suite
-/// green. `bestasr-diagnostics-probe` now executes those defaults in a real
-/// process so a test can watch which fd each byte reaches.
+/// - *what* is rendered: `lines(for:explain:)`, which is pure;
+/// - *where* it goes: `emit` and `destination`. The same strings sent to stdout
+///   would be #136 again for anyone piping a transcript;
+/// - *whether the command says it at all*: `report`, which the CLI calls with no
+///   stream arguments. `bestasr-diagnostics-probe` runs the real `transcribe`
+///   command body in a subprocess and the tests read both descriptors, so a
+///   guard around the call, a changed default stream or a deleted call shows up
+///   as missing bytes. It does not go through the root command's dispatch.
 public enum TranscribeDiagnostics {
 
     /// The lines a run should surface, in order. Pure: no I/O, no globals.
@@ -89,24 +69,22 @@ public enum TranscribeDiagnostics {
         }
     }
 
-    /// Everything a completed `transcribe` run reports: diagnostics first, then
-    /// the success line.
+    /// Everything a completed `transcribe` run reports: the success line first,
+    /// then the diagnostics.
     ///
-    /// Both statements live here rather than at the call site so the *ordering*
-    /// is a property of tested code rather than of two adjacent lines nobody
-    /// asserts on. Warnings precede the success line as a presentation choice:
-    /// the reverse announces the file as written before the reason to distrust
-    /// it. It is not a buffering necessity — `ConsoleLine` flushes every write,
-    /// so under `2>&1` the observed order is simply the call order, measured
-    /// stable in both directions on a pty, a pipe and a file. (Across two
+    /// The success line comes first because that is the order `--explain` always
+    /// had, and because the diagnostics can end the process: if whatever reads
+    /// stderr has gone away, the write raises SIGPIPE. In this order the run has
+    /// already said that the transcript exists. `ConsoleLine` flushes every
+    /// write, so under `2>&1` the observed order is the call order. (Across two
     /// separate pipes there is no global ordering guarantee either way.)
     public static func report(
         _ outcome: TranscribeOutcome, explain: Bool,
         out: UnsafeMutablePointer<FILE> = stdout,
         err: UnsafeMutablePointer<FILE> = destination
     ) {
-        emit(for: outcome, explain: explain, to: err)
         ConsoleLine.write(
             "Wrote \(outcome.format) transcript to \(outcome.outputPath)\n", to: out)
+        emit(for: outcome, explain: explain, to: err)
     }
 }

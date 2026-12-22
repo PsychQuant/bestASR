@@ -152,13 +152,7 @@ public struct Transcribe: AsyncParsableCommand {
             // `--backend X` could silently deliver backend Y's output with
             // "Wrote txt transcript to …" as the entire output.
             //
-            // Emitted BEFORE the success line, as a presentation choice, not a
-            // buffering necessity: `report` flushes both streams, so under
-            // `2>&1` the observed order is simply the call order — measured
-            // stable in both directions on a pty, a pipe and a file. The reverse
-            // reads oddly (the file announced as written before the reason to
-            // distrust it), and across two separate pipes nothing is guaranteed
-            // either way.
+            // `report` prints the success line first, then these.
             //
             // No source-text pin guards this line any more. `TranscribeWiring…`
             // in the test target runs this command in a subprocess and reads the

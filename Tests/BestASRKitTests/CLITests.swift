@@ -565,32 +565,50 @@ struct RouterWarningVisibilityTests {
 
     // MARK: - classification (verify F1)
 
-    @Test func `the unverified-model notice is a warning, not a reason`() throws {
-        // Issue #136 names this notice explicitly among the warnings that "were
-        // written to be seen. None is, by default." The first fix separated the
-        // CLI's rendering but left this one in `reason`, so it stayed
-        // --explain-only while the CHANGELOG said it had been unhidden.
-        //
-        // The tell was in the string itself: it began with the token "warning: "
-        // while living in the reasons array — the exact reason/warning
-        // conflation #136 exists to end, one layer below the one it fixed.
-        let rec = try Router.recommend(
+    private func unverifiedModelRecommendation() throws -> ASRRecommendation {
+        try Router.recommend(
             host: Fixtures.m5Max, profile: .high, requestedLanguage: "zh",
             backendOverride: "fluid-paraformer", modelOverride: nil,
             records: [], availability: [.fluidParaformer: true]
         )
+    }
+
+    @Test func `the unverified-model notice is a warning, and its reason entry stays`() throws {
+        // Issue #136 names this notice among the warnings that "were written to
+        // be seen. None is, by default." It has to be in `warnings` for the
+        // default path to print it, and in `reason` for a client of the
+        // `recommend` JSON that reads only that field.
+        let rec = try unverifiedModelRecommendation()
         #expect(rec.backend == .fluidParaformer)
         #expect(
             rec.warnings.contains { $0.contains("unverified") },
             "the #50 notice is not in warnings: \(rec.warnings)")
         #expect(
-            !rec.reason.contains { $0.contains("unverified") },
-            "the #50 notice is still duplicated into reasons: \(rec.reason)")
+            rec.reason.contains { $0.hasPrefix("warning: '") && $0.contains("unverified") },
+            "the #50 notice left reason: \(rec.reason)")
+    }
+
+    @Test func `--explain renders the unverified-model notice exactly as before, once`() throws {
+        // The issue's second acceptance line: "`--explain` output is unchanged".
+        // Before #136 the block was every reason as `  - …` followed by every
+        // warning as `  ! …`, with this notice among the reasons only.
+        let rec = try unverifiedModelRecommendation()
+        let lines = CommandCore.explanationLines(for: rec)
+        #expect(
+            lines.filter { $0.contains("unverified") } == [
+                "  - warning: '\(rec.model)' on fluid-paraformer is unverified "
+                    + "on this machine — quality is not established (#50)"
+            ], "\(lines)")
+        #expect(Array(lines.prefix(rec.reason.count)) == rec.reason.map { "  - \($0)" })
+        // The other warnings keep their own marker.
+        #expect(
+            Array(lines.dropFirst(rec.reason.count))
+                == rec.warnings.filter { !$0.contains("unverified") }.map { "  ! \($0)" })
     }
 
     @Test func `the unverified-model warning is not double-prefixed`() throws {
-        // The CLI adds its own "warning: " prefix, so a straight move of the
-        // string would render `warning: warning: '…' is unverified`.
+        // The CLI adds its own "warning: " prefix, so copying the reason's text
+        // as it is would render `warning: warning: '…' is unverified`.
         let rec = try Router.recommend(
             host: Fixtures.m5Max, profile: .high, requestedLanguage: "zh",
             backendOverride: "fluid-paraformer", modelOverride: nil,
@@ -699,19 +717,10 @@ struct RouterWarningVisibilityTests {
 /// streams), and the wiring lock stayed green. Flipping `out:` the other way
 /// took the success line off stdout, also green.
 ///
-/// This test only measures the defaults for as long as the call sites keep
-/// reading them, and that is now asserted rather than assumed — at the CLI by
-/// the wiring lock's label pin, and at the fixture by
-/// `the probe passes no stream arguments…` below. An earlier version of this
-/// comment claimed the lock already guaranteed it; for one commit it did not,
-/// and adding `err: stdout` at the call site restored #136 with the suite green.
-///
-/// So this spawns a process. `bestasr-diagnostics-probe` is a dozen lines that
-/// build a `TranscribeOutcome` from argv and call `report` **passing no
-/// streams** — no `CommandCore.live()`, no model, no `$HOME` dependence. It
-/// cannot show that `Transcribe.run()` calls `report` (that is the text pin
-/// above), but it does show that a byte reached fd 2, which nothing previously
-/// did.
+/// So this spawns a process. The probe's `report` mode builds a
+/// `TranscribeOutcome` from argv and calls `report` **passing no streams**: no
+/// model, no `$HOME` dependence. That `transcribe` itself calls `report` this
+/// way is shown by the tests that run the command body, further down.
 struct TranscribeDiagnosticsDefaultStreamTests {
 
     private final class Anchor: NSObject {}
@@ -881,8 +890,7 @@ struct TranscribeCommandWiringTests {
             "fd 1 did not carry the success line: \(io.out.debugDescription)")
     }
 
-    /// Ordering, on the real command rather than on `report` in isolation.
-    @Test func `the warning precedes the success line`() throws {
+    @Test func `each stream carries only its own line`() throws {
         let io = try runTranscribe(["--backend", "fluid-parakeet"])
         defer { try? FileManager.default.removeItem(at: io.dir) }
         // Separate descriptors cannot be compared for order, so this asserts the
@@ -1010,7 +1018,7 @@ struct TranscribeReportTests {
         return (out, err)
     }
 
-    @Test func `warnings go to stderr and the success line to stdout, warnings first`() throws {
+    @Test func `warnings go to stderr and the success line to stdout`() throws {
         let outcome = TranscribeOutcome(
             outputPath: "/tmp/x.srt", format: "srt", explanation: "", warnings: ["substituted"])
         let io = try capture { TranscribeDiagnostics.report(outcome, explain: false, out: $0, err: $1) }
@@ -1021,7 +1029,7 @@ struct TranscribeReportTests {
         #expect(!io.out.contains("warning:"), "a warning leaked onto stdout")
     }
 
-    @Test func `the warning precedes the success line when both share a stream`() throws {
+    @Test func `the success line comes first when both share a stream`() throws {
         // Ordering is only observable when the two land in the same place, which
         // is the `2>&1` case the claim is about. Captured separately it is
         // invisible — two files have no relative order — so this is the one
@@ -1039,7 +1047,7 @@ struct TranscribeReportTests {
         let text = try String(contentsOfFile: path, encoding: .utf8)
         let w = try #require(text.range(of: "warning: substituted"))
         let s = try #require(text.range(of: "Wrote srt transcript"))
-        #expect(w.lowerBound < s.lowerBound, "the success line came first: \(text)")
+        #expect(s.lowerBound < w.lowerBound, "the warning came first: \(text)")
     }
 
     @Test func `an embedded NUL neither truncates a warning nor glues the next one to it`() throws {
