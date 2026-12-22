@@ -29,18 +29,19 @@ import Foundation
 // stayed with `benchmark` in the executable.
 extension HallucinationFilterMode: ExpressibleByArgument {}
 
-/// Runs `report` with SIGPIPE ignored, then puts the whole signal action back.
+/// Runs `write` with SIGPIPE ignored, then puts the whole signal action back.
 ///
 /// The CLI's last lines go to a stderr whose reader may have gone, and that
-/// must not replace the exit status of the run. This is the process's own
-/// setting, changed once the work is over; `F_SETNOSIGPIPE` would change the
-/// open file, which other processes can share.
-private func ignoringSIGPIPE(_ report: () -> Void) {
+/// must not replace the exit status of the run. The whole process ignores the
+/// signal meanwhile; the work is over by then, and macOS has nothing narrower:
+/// a pipe raises SIGPIPE for the process, not for the writing thread, and
+/// `F_SETNOSIGPIPE` changes the open file, which other processes can share.
+private func ignoringSIGPIPE(_ write: () -> Void) {
     var ignore = sigaction()
     ignore.__sigaction_u.__sa_handler = SIG_IGN
     var previous = sigaction()
     sigaction(SIGPIPE, &ignore, &previous)
-    report()
+    write()
     sigaction(SIGPIPE, &previous, nil)
 }
 
@@ -169,7 +170,7 @@ public struct Transcribe: AsyncParsableCommand {
             // descriptors, so a guard, a rebuilt payload, an overridden stream,
             // a hardcoded `explain:`, or a deleted call all show up as the
             // absence of bytes rather than as the absence of a string.
-            ignoringSIGPIPE { TranscribeDiagnostics.report(result, explain: explain) }
+            TranscribeDiagnostics.report(result, explain: explain, protecting: ignoringSIGPIPE)
         }
     }
 }

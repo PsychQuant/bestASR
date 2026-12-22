@@ -33,13 +33,14 @@ All notable changes to bestASR are documented here. The format follows
     it; `warnings` gains one entry.
   - **The quality-floor bypass notice stays in `reason` only**, as
     `openspec/specs/asr-routing/spec.md` requires.
-  - **A stderr that is closed, or whose reader has gone, no longer changes the
-    exit status** when these diagnostics or a command's `error:` line are
-    written to it. `FileHandle.write(_:)` raises an uncatchable exception when
-    the write fails, so `2>&-` ended a successful run, and every command that
-    reported a failure, with SIGABRT (exit 134). Those lines now go through
-    `ConsoleLine`, which ignores the failed write and also keeps text after an
-    embedded NUL. Limits: the lines are then lost, short writes are not retried
+  - **A stderr that cannot be written no longer changes the exit status** when
+    these diagnostics or a command's `error:` line go to it: closed, opened
+    read-only, or a pipe whose reader has gone. `FileHandle.write(_:)` raises an
+    uncatchable exception when the write fails, so `2>&-` ended a successful
+    run, and every command that reported a failure, with SIGABRT (exit 134).
+    Those lines now go through `ConsoleLine`, which ignores the failed write and
+    also keeps text after an embedded NUL. The process ignores SIGPIPE while it
+    writes them. Limits: the lines are then lost, short writes are not retried
     (#150), and a few other messages still abort (#157).
   - `scripts/install.sh` builds the three executable products by name, so it
     does not also compile the test fixture below.

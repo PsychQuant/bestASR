@@ -830,8 +830,10 @@ struct TranscribeCommandWiringTests {
         case pipes
         /// The named stream is a pipe whose reader has already gone.
         case deadStdout, deadStderr
-        /// No stderr at all, the shell's `2>&-`.
-        case closedStderr
+        /// `deadStdout`, with the shell replaced by the command.
+        case deadStdoutNoShell
+        /// No stderr at all, the shell's `2>&-`, and one opened for reading.
+        case closedStderr, readOnlyStderr
         /// Both descriptors share one open file, the shell's `>f 2>&1`.
         /// Its content is returned as `out`.
         case oneFile
@@ -843,15 +845,18 @@ struct TranscribeCommandWiringTests {
             switch self {
             case .pipes: return ("", "")
             case .deadStdout: return (dead, ">&4 4>&-")
+            case .deadStdoutNoShell: return (dead + "\nexec \"$@\" >&4 4>&-", "")
             case .deadStderr: return (dead, "2>&4 4>&-")
             case .closedStderr: return ("", "2>&-")
+            case .readOnlyStderr: return ("", "2</dev/null")
             case .oneFile: return ("", ">merged.log 2>&1")
             }
         }
     }
 
     private func runTranscribe(
-        _ args: [String], engineError: String? = nil, stdio: Stdio = .pipes
+        _ args: [String], engineError: String? = nil, stdio: Stdio = .pipes,
+        extraEnvironment: [String: String] = [:]
     ) async throws -> (out: String, err: String, status: Int32, dir: URL) {
         let dir = try makeTempDir()
         let audio = try makeWavFile(in: dir)
@@ -859,6 +864,7 @@ struct TranscribeCommandWiringTests {
         // that are supposed to succeed.
         var env = ProcessInfo.processInfo.environment
         env["BESTASR_PROBE_ENGINE_ERROR_FILE"] = nil
+        env.merge(extraEnvironment) { $1 }
         if let engineError {
             // Through a file, not the environment: the payload under test has an
             // embedded NUL and `environ` entries are NUL-terminated C strings.
@@ -945,25 +951,31 @@ struct TranscribeCommandWiringTests {
 
     /// The default path never wrote to stderr before #136, so a caller whose
     /// stderr reader has gone away must still see a finished run succeed.
-    /// The success line can still end the run with SIGPIPE, as for any command
-    /// in a pipeline, but only once the diagnostics are out. The status also
-    /// shows that the command put the SIGPIPE action back.
+    /// The success line still ends the run with SIGPIPE, as for any command in
+    /// a pipeline, but only once the diagnostics are out.
+    ///
+    /// Run twice: with the shell as parent the status is 128 + n, and with the
+    /// shell replaced by the command it is n. No normal exit gives both.
     // spectra-scenario: cli / a stdout nobody reads does not lose the diagnostics / the reader of stdout has gone
-    @Test(arguments: [[], ["--explain"]])
-    func `a stdout nobody reads does not lose the diagnostics`(extra: [String]) async throws {
+    @Test(arguments: [[], ["--explain"]], ["NO", "YES"])
+    func `a stdout nobody reads does not lose the diagnostics`(
+        extra: [String], unbuffered: String
+    ) async throws {
         let args = ["--backend", "fluid-parakeet"] + extra
         let read = try await runTranscribe(args)
         defer { try? FileManager.default.removeItem(at: read.dir) }
-        let unread = try await runTranscribe(args, stdio: .deadStdout)
-        defer { try? FileManager.default.removeItem(at: unread.dir) }
-
         #expect(!read.err.isEmpty)
-        #expect(unread.err == read.err)
-        #expect(unread.status == 128 + SIGPIPE)
+        for (stdio, status) in [(Stdio.deadStdout, 128 + SIGPIPE), (.deadStdoutNoShell, SIGPIPE)] {
+            let unread = try await runTranscribe(
+                args, stdio: stdio, extraEnvironment: ["NSUnbufferedIO": unbuffered])
+            defer { try? FileManager.default.removeItem(at: unread.dir) }
+            #expect(unread.err == read.err)
+            #expect(unread.status == status)
+        }
     }
 
     // spectra-scenario: cli / the exit status survives an unwritable stderr / two commands and two kinds of failure
-    @Test(arguments: [Stdio.deadStderr, .closedStderr])
+    @Test(arguments: [Stdio.deadStderr, .closedStderr, .readOnlyStderr])
     fileprivate func `a failure keeps its exit status when stderr cannot be written`(
         stdio: Stdio
     ) async throws {
@@ -984,10 +996,12 @@ struct TranscribeCommandWiringTests {
         #expect(usage.status == 2)
     }
 
-    // spectra-scenario: cli / a stderr nobody reads does not fail the run / the reader has gone
-    @Test(arguments: [[], ["--explain"]])
-    func `a stderr nobody reads does not fail a finished run`(extra: [String]) async throws {
-        let io = try await runTranscribe(["--backend", "fluid-parakeet"] + extra, stdio: .deadStderr)
+    // spectra-scenario: cli / an unwritable stderr does not fail the run / no reader, closed, and read-only
+    @Test(arguments: [[], ["--explain"]], [Stdio.deadStderr, .closedStderr, .readOnlyStderr])
+    fileprivate func `an unwritable stderr does not fail a finished run`(
+        extra: [String], stdio: Stdio
+    ) async throws {
+        let io = try await runTranscribe(["--backend", "fluid-parakeet"] + extra, stdio: stdio)
         defer { try? FileManager.default.removeItem(at: io.dir) }
         #expect(io.status == 0, "status \(io.status) — 141 is SIGPIPE")
         #expect(io.out.hasPrefix("Wrote txt transcript to "))
@@ -1159,6 +1173,32 @@ struct TranscribeReportTests {
         let io = try capture { TranscribeDiagnostics.report(outcome, explain: false, out: $0, err: $1) }
         #expect(io.err.isEmpty, "a clean run wrote to stderr: \(io.err)")
         #expect(io.out == "Wrote txt transcript to /tmp/x.txt\n")
+    }
+}
+
+/// The probe is compiled by a whole-package build, which SwiftPM offers no way
+/// to prevent for an executable that tests depend on. It must go no further.
+struct DiagnosticsProbeDistributionTests {
+    // spectra-scenario: cli / the probe is not distributed / the manifest and the scripts
+    @Test func `the diagnostics probe is neither a product nor named by a script`() throws {
+        let root = SpawnSiteSweepTests.repoRoot
+        let manifest = try String(contentsOf: root.appendingPathComponent("Package.swift"), encoding: .utf8)
+        let products = try #require(
+            manifest.range(of: #"products: \[[\s\S]*?\n    \],"#, options: .regularExpression))
+        #expect(manifest[products].contains("bestasr-mcp"))
+        #expect(!manifest[products].contains("diagnostics-probe"))
+
+        let scripts = root.appendingPathComponent("scripts")
+        for name in try FileManager.default.contentsOfDirectory(atPath: scripts.path)
+        where name.hasSuffix(".sh") {
+            let code = try String(contentsOf: scripts.appendingPathComponent(name), encoding: .utf8)
+                .split(separator: "\n")
+                .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("#") }
+            #expect(!code.contains { $0.contains("diagnostics-probe") }, "\(name)")
+            #expect(
+                !code.contains { $0.contains("swift build -c release") && !$0.contains("--product") },
+                "\(name)")
+        }
     }
 }
 

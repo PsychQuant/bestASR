@@ -77,21 +77,24 @@ public enum TranscribeDiagnostics {
     /// until exit whenever stdout was not a terminal. Written out here so that
     /// it does not depend on buffering, and so that a stdout whose reader has
     /// gone cannot end the process before the diagnostics are out.
+    ///
+    /// `protecting` runs the write of the diagnostics, and only that: the CLI
+    /// passes `ignoringSIGPIPE`. It is not called when there are none.
     public static func report(
         _ outcome: TranscribeOutcome, explain: Bool,
         out: UnsafeMutablePointer<FILE> = stdout,
-        err: UnsafeMutablePointer<FILE> = destination
+        err: UnsafeMutablePointer<FILE> = destination,
+        protecting: (() -> Void) -> Void = { $0() }
     ) {
-        // Off a terminal the success line is left to the flush at exit, so a
-        // stdout nobody reads still ends the run with SIGPIPE there.
+        let onTerminal = isatty(fileno(out)) != 0
         let success = "Wrote \(outcome.format) transcript to \(outcome.outputPath)\n"
-        if isatty(fileno(out)) != 0 {
+        if onTerminal {
             fputs(success, out)
             fflush(out)
-            emit(for: outcome, explain: explain, to: err)
-        } else {
-            emit(for: outcome, explain: explain, to: err)
-            fputs(success, out)
         }
+        if !lines(for: outcome, explain: explain).isEmpty {
+            protecting { emit(for: outcome, explain: explain, to: err) }
+        }
+        if !onTerminal { fputs(success, out) }
     }
 }
