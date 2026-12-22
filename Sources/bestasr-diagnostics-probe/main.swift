@@ -32,6 +32,7 @@ import Foundation
 private struct StubEngine: Engine {
     let id: BackendID
     let available: Bool
+    let promptCapability: PromptCapability = .unsupported
     func isAvailable() async -> Bool { available }
     func transcribeRaw(audioPath: String, options: TranscribeOptions) async throws
         -> RawTranscription

@@ -152,8 +152,6 @@ public struct Transcribe: AsyncParsableCommand {
             // `--backend X` could silently deliver backend Y's output with
             // "Wrote txt transcript to …" as the entire output.
             //
-            // `report` prints the success line first, then these.
-            //
             // No source-text pin guards this line any more. `TranscribeWiring…`
             // in the test target runs this command in a subprocess and reads the
             // descriptors, so a guard, a rebuilt payload, an overridden stream,

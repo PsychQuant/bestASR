@@ -686,6 +686,22 @@ struct RouterWarningVisibilityTests {
         #expect(text.isEmpty, "a clean run wrote: \(text)")
     }
 
+    /// The no-SIGPIPE setting belongs to the open file, not to this process, so
+    /// whoever else holds it would inherit the change: a shell group's shared
+    /// `2>` pipe, for one.
+    @Test(arguments: [Int32(0), 1])
+    func `emit leaves the stream's SIGPIPE setting as it found it`(before: Int32) throws {
+        let pipe = Pipe()
+        let fd = dup(pipe.fileHandleForWriting.fileDescriptor)
+        let stream = try #require(fdopen(fd, "w"))
+        defer { fclose(stream) }
+        try #require(fcntl(fd, F_SETNOSIGPIPE, before) != -1)
+        let outcome = TranscribeOutcome(
+            outputPath: "/tmp/x.txt", format: "txt", explanation: "", warnings: ["x"])
+        TranscribeDiagnostics.emit(for: outcome, explain: false, to: stream)
+        #expect(fcntl(fd, F_GETNOSIGPIPE) == before)
+    }
+
     @Test func `an unwritable stream does not raise, unlike the old FileHandle API`() throws {
         // `FileHandle.write(_:)` raises an uncatchable ObjC exception on write
         // failure, so a closed fd 2 (`2>&-`) turned a completed transcription
@@ -837,8 +853,18 @@ struct TranscribeCommandWiringTests {
             .appendingPathComponent("bestasr-diagnostics-probe")
     }
 
+    /// Where the command's two streams go.
+    private enum Stdio {
+        case pipes
+        /// Stderr is a pipe whose reader has already gone.
+        case deadStderr
+        /// Both descriptors share one open file, the shell's `>f 2>&1`.
+        /// Its content is returned as `out`.
+        case oneFile
+    }
+
     private func runTranscribe(
-        _ args: [String], engineError: String? = nil, deadStderr: Bool = false
+        _ args: [String], engineError: String? = nil, stdio: Stdio = .pipes
     ) throws -> (out: String, err: String, status: Int32, dir: URL) {
         let dir = try makeTempDir()
         let audio = try makeWavFile(in: dir)
@@ -866,11 +892,26 @@ struct TranscribeCommandWiringTests {
         let outPipe = Pipe(), errPipe = Pipe()
         process.standardOutput = outPipe
         process.standardError = errPipe
-        if deadStderr { try errPipe.fileHandleForReading.close() }
+        let merged = dir.appendingPathComponent("merged.log")
+        switch stdio {
+        case .pipes: break
+        case .deadStderr: try errPipe.fileHandleForReading.close()
+        case .oneFile:
+            FileManager.default.createFile(atPath: merged.path, contents: nil)
+            let file = try FileHandle(forWritingTo: merged)
+            process.standardOutput = file
+            process.standardError = file
+        }
         try process.run()
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = deadStderr ? Data() : errPipe.fileHandleForReading.readDataToEndOfFile()
+        var outData = Data(), errData = Data()
+        if stdio != .oneFile {
+            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+        }
+        if stdio == .pipes {
+            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        }
         process.waitUntilExit()
+        if stdio == .oneFile { outData = try Data(contentsOf: merged) }
         // A signal is reported as 128 + n, the way a shell shows it.
         let status =
             process.terminationStatus + (process.terminationReason == .uncaughtSignal ? 128 : 0)
@@ -946,10 +987,32 @@ struct TranscribeCommandWiringTests {
     /// stderr reader has gone away must still see a finished run succeed.
     @Test(arguments: [[], ["--explain"]])
     func `a stderr nobody reads does not fail a finished run`(extra: [String]) throws {
-        let io = try runTranscribe(["--backend", "fluid-parakeet"] + extra, deadStderr: true)
+        let io = try runTranscribe(["--backend", "fluid-parakeet"] + extra, stdio: .deadStderr)
         defer { try? FileManager.default.removeItem(at: io.dir) }
         #expect(io.status == 0, "exit \(io.status) — 141 is SIGPIPE")
         #expect(io.out.hasPrefix("Wrote txt transcript to "))
+    }
+
+    /// `--explain` output is unchanged, order included (#136's second
+    /// acceptance line). The success line has always gone through stdio's own
+    /// buffer, so with both streams in one file it arrives last; flushing it
+    /// early moves it to the top.
+    ///
+    /// The same property is what lets the diagnostics out when nobody reads
+    /// stdout: SIGPIPE then comes at exit. That case has no test of its own,
+    /// because flushing early lost them in only about 1 run in 100.
+    @Test(arguments: [[], ["--explain"]])
+    func `with both streams in one file the success line stays last`(extra: [String]) throws {
+        let args = ["--backend", "fluid-parakeet"] + extra
+        let apart = try runTranscribe(args)
+        defer { try? FileManager.default.removeItem(at: apart.dir) }
+        let together = try runTranscribe(args, stdio: .oneFile)
+        defer { try? FileManager.default.removeItem(at: together.dir) }
+
+        let written = together.dir.appendingPathComponent("out.txt").path
+        #expect(together.status == 0)
+        #expect(!apart.err.isEmpty)
+        #expect(together.out == apart.err + "Wrote txt transcript to \(written)\n")
     }
 
     /// A clean run says nothing on fd 2 — the property that makes the warning
@@ -1059,10 +1122,9 @@ struct TranscribeReportTests {
     }
 
     @Test func `the success line comes first when both share a stream`() throws {
-        // Ordering is only observable when the two land in the same place, which
-        // is the `2>&1` case the claim is about. Captured separately it is
-        // invisible — two files have no relative order — so this is the one
-        // assertion that can fail if `report` is reordered.
+        // One `FILE*` for both, so the order in the file is the order of the
+        // calls: what a terminal shows. (Two streams into one redirected file
+        // is a different case, covered by running the command.)
         let dir = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("idd136-ord-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -1159,16 +1221,12 @@ struct ConsoleLineTests {
         #expect(try captured { ConsoleLine.write("", to: $0) }.isEmpty)
     }
 
-    /// That it flushes — which is the premise of the ordering argument, not an
-    /// implementation detail.
+    /// That it flushes, which `emit` relies on.
     ///
-    /// `report` prints the success line before the diagnostics, and that order
-    /// only reaches a shared file because every write is flushed. Deleting the
-    /// `fflush` left
-    /// the whole suite green: the ordering test passes one `FILE*` as both
-    /// streams, so write order is call order regardless of flushing, and every
-    /// other test reads after `fclose`. This one reads a fully-buffered stream
-    /// while it is still open, so only a real flush satisfies it.
+    /// `emit` restores the stream's SIGPIPE setting after its last write, which
+    /// is only safe because nothing is still buffered by then. Every other test
+    /// reads after `fclose`; this one reads a fully-buffered stream while it is
+    /// still open, so only a real flush satisfies it.
     @Test func `write flushes, so the line is on disk before the stream closes`() throws {
         let path = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("idd136-flush-\(UUID().uuidString)").path
@@ -1183,8 +1241,7 @@ struct ConsoleLineTests {
             onDisk == "visible before close\n",
             """
             Nothing reached the file while the stream was open (read \(onDisk.debugDescription)). \
-            A regular-file stream is fully buffered, so this means the write was not flushed — \
-            and the order `report` documents no longer holds under `2>&1`.
+            A regular-file stream is fully buffered, so this means the write was not flushed.
             """)
     }
 

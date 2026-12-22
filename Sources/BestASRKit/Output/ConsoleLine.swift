@@ -37,7 +37,7 @@ import Foundation
 /// trace. Note also what this does *not* buy: on a pipe whose reader is gone,
 /// SIGPIPE can still kill the process during `fwrite` or `fflush`, before there
 /// is any return value to ignore. `TranscribeDiagnostics.emit` switches that
-/// signal off for its own descriptor; the `error:` channel does not.
+/// signal off around its own writes; the `error:` channel does not.
 /// Short writes are likewise not retried — a full or quota'd filesystem can
 /// truncate a line so that it still reads as complete.
 public enum ConsoleLine {

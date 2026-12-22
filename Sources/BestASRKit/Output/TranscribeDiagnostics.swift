@@ -64,31 +64,39 @@ public enum TranscribeDiagnostics {
         for outcome: TranscribeOutcome, explain: Bool,
         to stream: UnsafeMutablePointer<FILE> = destination
     ) {
+        let lines = lines(for: outcome, explain: explain)
+        guard !lines.isEmpty else { return }
         // The transcript is already on disk when this runs. If whatever read
         // the diagnostics has gone away, the write must fail, not end the
-        // process with SIGPIPE and turn a finished run into exit 141. Set on
-        // this descriptor only, so `bestasr … | head` behaves as before.
-        _ = fcntl(fileno(stream), F_SETNOSIGPIPE, 1)
-        for line in lines(for: outcome, explain: explain) {
+        // process with SIGPIPE and turn a finished run into exit 141.
+        //
+        // The setting belongs to the open file, which other processes may
+        // share (a shell group's common `2>` pipe), so it is put back.
+        // `ConsoleLine` flushes, so nothing is left to write by then.
+        let fd = fileno(stream)
+        let previous = fcntl(fd, F_GETNOSIGPIPE)
+        _ = fcntl(fd, F_SETNOSIGPIPE, 1)
+        defer { if previous == 0 { _ = fcntl(fd, F_SETNOSIGPIPE, 0) } }
+        for line in lines {
             ConsoleLine.write(line + "\n", to: stream)
         }
     }
 
-    /// Everything a completed `transcribe` run reports: the success line first,
-    /// then the diagnostics.
+    /// Everything a completed `transcribe` run reports: the success line, then
+    /// the diagnostics.
     ///
-    /// The success line comes first because that is the order `--explain` always
-    /// had, and so that nothing that goes wrong with the diagnostics can keep
-    /// the run from saying that the transcript exists. `ConsoleLine` flushes every
-    /// write, so under `2>&1` the observed order is the call order. (Across two
-    /// separate pipes there is no global ordering guarantee either way.)
+    /// The success line is deliberately *not* flushed. It goes through stdio's
+    /// own buffer, as the `print` it replaces did, and that is what keeps
+    /// `--explain` output unchanged: on a terminal the line appears first; when
+    /// stdout is a file or a pipe it is written as the process exits, after the
+    /// diagnostics. It also means that a stdout whose reader has gone raises
+    /// SIGPIPE only then, when the diagnostics are already out.
     public static func report(
         _ outcome: TranscribeOutcome, explain: Bool,
         out: UnsafeMutablePointer<FILE> = stdout,
         err: UnsafeMutablePointer<FILE> = destination
     ) {
-        ConsoleLine.write(
-            "Wrote \(outcome.format) transcript to \(outcome.outputPath)\n", to: out)
+        fputs("Wrote \(outcome.format) transcript to \(outcome.outputPath)\n", out)
         emit(for: outcome, explain: explain, to: err)
     }
 }
