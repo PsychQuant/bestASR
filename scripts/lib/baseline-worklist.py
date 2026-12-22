@@ -71,6 +71,22 @@ LANGUAGE_RE = re.compile(r"[a-z]{2,3}(-[A-Za-z0-9]+)?")
 MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
+def reject_duplicate_keys(pairs):
+    """`object_pairs_hook` that refuses a JSON object with a repeated key.
+
+    This stage is the first reader of the RAW baseline file, so it is the only
+    one that can see the repetition: Python keeps the last value, and the gate's
+    assembler re-serializes the parsed entries before the compare stage gets
+    them. The same check there covers its own stdin only (#134).
+    """
+    seen = set()
+    for key, _ in pairs:
+        if key in seen:
+            raise ValueError(f"duplicate key {key[:120]!r} in a baseline entry")
+        seen.add(key)
+    return dict(pairs)
+
+
 def validate(entries):
     """Run the complete field-validation pass over every entry.
 
@@ -115,7 +131,10 @@ def main() -> int:
     args = parser.parse_args()
 
     with open(args.baseline) as fh:
-        entries = json.load(fh)
+        try:
+            entries = json.load(fh, object_pairs_hook=reject_duplicate_keys)
+        except ValueError as error:
+            sys.exit(f"✗ gate error: cannot read the baseline: {error}")
 
     # One pass, both modes, before any emission (see module docstring).
     rows, models = validate(entries)

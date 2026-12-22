@@ -5,6 +5,244 @@ All notable changes to bestASR are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Router warnings never reached the user without `--explain` (#136)**: every
+  warning the router produced was folded into the `explanation` prose block,
+  which `bestasr transcribe` printed **only** under `--explain`. A run that
+  silently substituted a different backend said nothing but
+  `Wrote txt transcript to …/cv-zhtw-2.txt`. Warnings now also print to stderr
+  on the **default** path:
+
+  ```
+  Wrote txt transcript to /tmp/pk.txt
+  warning: backend 'fluid-parakeet' model '0.6b-v3' does not list support for language 'zh' — output quality is not established
+  ```
+
+  This covers the substitution notice (the #121 case), the undeclared-language
+  warning (#105), the cold-start memory-downgrade warnings, the
+  unverified-model notice (#50) and the context-without-prompt-support warning
+  (#164).
+
+  - **`--explain` output is unchanged**, redirected or not, and does not repeat
+    the warnings outside the explanation block.
+  - **The unverified-model notice (#50) is now in both `reason` and `warnings`**
+    of a recommendation. It used to be in `reason` only, so the default path
+    could not see it. The `reason` entry stays, so a client of the `recommend`
+    JSON (also returned by the MCP tool) that reads only `reason` keeps finding
+    it; `warnings` gains one entry.
+  - **The quality-floor bypass notice stays in `reason` only**, as
+    `openspec/specs/asr-routing/spec.md` requires.
+  - **A stderr that is closed, or whose reader has gone, no longer ends a
+    finished run.** `FileHandle.write(_:)` raises an uncatchable exception when
+    the write fails, so `2>&-` ended a successful run with SIGABRT (exit 134).
+    Router diagnostics and the CLI's typed failures now go through
+    `ConsoleLine` (`fwrite` plus a flush), which also keeps text after an
+    embedded NUL. Limits: the warnings are then lost and the run exits 0; the
+    CLI's `error:` channel can still raise SIGPIPE; short writes are not
+    retried.
+  - **Tests run the command.** `bestasr-diagnostics-probe` executes the real
+    `transcribe` command body in a subprocess with a stub engine, and the tests
+    read both descriptors. The root command's own dispatch is not covered by it.
+
+  `openspec/specs/cli/spec.md` now specifies these diagnostics, and lists every
+  key of the `recommend` payload: `warnings`, `profile` and `language` had never
+  been specified, and `measured` is absent rather than `null` without benchmark
+  data.
+
+  Not covered: a run whose *substituted* engine then fails does not print the
+  substitution warning (#148). `diagnose` and `recommend` were already
+  unaffected, and `benchmark` does not call the router.
+
+## [0.17.0] - 2026-12-22
+
+The repository moved to `bestLocalAI/bestASR`; old links redirect. 0.15.0 and
+0.16.0 never got headings of their own, so this section also holds their changes.
+
+### Changed
+
+- **BREAKING — `Engine` now declares its prompt capability (#164)**: the protocol
+  gains a `promptCapability` requirement with **no default implementation**, so
+  every conformer — including any out-of-tree engine — must state whether it
+  consumes decoder conditioning text and up to how many tokens. A default was
+  considered and rejected: it would let a new backend inherit "no prompt support"
+  without its author ever considering the question, which is a quieter form of
+  the very problem this change fixes. The cost is a one-time source-breaking
+  change; the benefit is that the answer can no longer be assumed.
+
+- **Context injection reports the truth, and reaches more of your terms (#164)**:
+  the token budget now comes from the selected backend instead of a single global
+  constant.
+
+  Two things change for you. First, a backend that ignores conditioning text no
+  longer prints `injected (N)` and a truncation list — it says plainly that it
+  does not support context biasing, and selection warns when your context cannot
+  take effect. Previously five of the seven backends ran the whole render-and-
+  truncate pipeline and discarded the result while still reporting a count; a
+  real run showed `injected (49) / truncated (53)` against a backend that used
+  none of them, and the two terms that mattered were both in the "injected" list
+  and both mis-transcribed. Acting on that number by trimming your term list
+  changed nothing.
+
+  Second, on the Whisper backends the budget rises from 200 to their measured
+  224-token ceiling, so **more of the same context directory now reaches the
+  model**. Expect slightly different transcripts there. This is the intended
+  improvement, not model drift.
+
+  The engine-side clamp direction was reversed in the same change: overflow now
+  discards the lowest-priority phrases rather than the names at the front of the
+  prompt, which is what it had been dropping. Read that as a reversible bet, not
+  a settled correction. It trades against a different mechanism the previous
+  direction was built on — Whisper's reference decoder truncates an over-long
+  prompt by keeping its *tail*, and content nearest the transcription boundary
+  is widely reported to weigh more. Neither direction has been measured here.
+  If a WER regression shows up on long-context Whisper runs, this is the line to
+  suspect; the durable fix is to reorder the renderer so the highest-value items
+  land at the tail, not to flip the clamp back. See `PipelineWiringTests` for
+  the trade-off in full.
+
+  Selection warns but does not re-rank. Whether a lower measured error rate is
+  worth losing context biasing has not been measured, so the trade-off is
+  surfaced rather than decided.
+
+### Fixed
+
+- **A context.json without `version` no longer stops every transcription (#209)**:
+  files written by early context-ingest runs had no `version` field, and one such
+  file anywhere up the directory tree failed every transcription beneath it with
+  "The data couldn't be read because it is missing.", which reads like a missing
+  file. A file without `version` is now read as version 1. When a context.json
+  still cannot be parsed, the error names the file and the field at fault, and
+  says that another folder can be passed with `--context-dir` (`context_dir` over
+  MCP).
+
+- **Subprocess deadlock, third occurrence (#165)**: `WhisperCppEngine` attached
+  stdout to a `Pipe()` nobody read and then waited with no timeout, so any
+  whisper.cpp run producing more than Darwin's 64 KB pipe buffer hung forever —
+  **about 63 minutes of audio was enough**, and the failure was completely
+  silent (process alive, ~0% CPU, no output, no error). The same shape had
+  already shipped as #91 and #158; each earlier fix stayed local to the file
+  that hurt.
+
+  The drain-and-deadline machinery now lives in one place, `SubprocessRunner`,
+  with the deadline covering **the whole operation** — process exit *and* both
+  drains — rather than just the child's lifetime. A first attempt at this fix
+  bounded only the child, which left a grandchild inheriting the pipes able to
+  wedge the parent after the child exited cleanly; that is #91 recurring inside
+  its own fix, and it is what the operation-level deadline closes. The budget is
+  now validated (a non-finite timeout is rejected rather than silently removing
+  the bound) and measured on `ContinuousClock`, so moving the system clock
+  cannot extend a deadline. Cancellation terminates the child and propagates
+  instead of being swallowed.
+
+  **User-visible changes**: a stuck `whisper-cli` now fails with a typed timeout
+  carrying the collected stderr, where it previously hung; `bestasr bench
+  submit` / `corpus submit` now bound each `gh`/`git`/`hf` call at 5 minutes,
+  where a command blocked on an interactive auth prompt previously waited
+  forever; and adapter error wording changed (`cannot launch adapter '<exe>'` →
+  `cannot launch '<exe>'`, `adapter timed out after Ns…` → `'<exe>' timed out
+  after Ns…`).
+
+  **Known limits, stated rather than implied**: descendants are not killed —
+  `Foundation.Process` does not expose `posix_spawnattr`, so a timeout signals
+  only the direct child. A grandchild that ignores the closed pipes keeps
+  running; what changed is that it can no longer wedge the caller. Process-group
+  termination is #170, and the timeout *policy* (absolute cap, the `2x` vs `4x`
+  inconsistency, model-size awareness) is #171.
+
+  A `SpawnSiteSweepTests` guard now fails the build when a new direct `Process()`
+  appears outside the shared runner without an explicit, reasoned allowlist
+  entry — because a sweep that depends on someone remembering to sweep is the
+  mechanism by which this recurred three times.
+
+- **`transcribe` crashed on every clean install (#163)**: `WeightVerifier` read
+  the pinned-weights manifest through `Bundle.module`, which needs a
+  `bestasr_BestASRKit.bundle` sitting beside the executable — and no install path
+  ever put one there (`scripts/install.sh` copies only the binaries; the release
+  uploads only the binary). The generated accessor hit `Swift.fatalError` and the
+  process died with SIGTRAP before it could say why; through MCP that surfaced
+  only as `Connection closed`.
+
+  The bug was invisible to the maintainer for a specific reason worth recording:
+  `resource_bundle_accessor.swift` is not in the repo. SwiftPM generates it per
+  build and bakes in the absolute path of the *build machine*, so the fallback
+  branch resolved on the machine that produced the binary and nowhere else. The
+  primary branch — the one meant to serve distribution — had never worked.
+
+  The manifest is now compiled into the binary (`scripts/embed-weights-manifest.sh`
+  generates a Swift constant; `Package.swift` excludes the JSON instead of
+  shipping it as a resource). After a clean rebuild neither the bundle nor the
+  accessor is generated at all, so the crash is not avoided — it is unreachable.
+  `scripts/pin-weights.sh` now regenerates the embedded copy in the same run, so
+  a re-pin cannot appear to succeed while the binary still enforces old digests.
+
+- **The wrapper could not heal an already-broken install (#163)**: the version
+  sidecar recorded the version *requested* rather than the one received, so a
+  machine with sidecar `0.16.0` / binary `0.15.0` compared equal, skipped
+  resolution entirely, and would have kept the crashing binary through any
+  future release. Fixing only the write path healed nobody already poisoned.
+  The sidecar is now schema-tagged `v2:<tag>`; an untagged value is treated as
+  untrusted, which forces the machine back through resolution instead of
+  short-circuiting. This also removes the release constraint the fix would
+  otherwise have carried — healing no longer depends on choosing a version
+  number above the stale pin.
+
+  Precisely: it guarantees the machine *re-resolves*, not that it heals in
+  exactly one attempt. Three non-fatal paths return without upgrading the
+  sidecar — the registry offering no matching asset, the download failing,
+  and verification failing — and all of them retry on the next spawn. An
+  earlier draft of this entry claimed "exactly one re-resolution", which is a
+  stronger promise than the code makes; a later one said "two paths", which
+  undercounted.
+
+- **The wrapper ran binaries it never checked (#163)**: it downloaded an
+  executable, stripped its quarantine attribute, and exec'd it with no integrity
+  check — while every release had been publishing a `.sha256` that nothing
+  consumed. Stripping quarantine does not make Gatekeeper "run cleanly"; it
+  skips the evaluation, which is why the wrapper has to do this itself.
+
+  What it now enforces, before installing *and* before every exec, is the
+  designated requirement Apple's own tooling generates for our release binary
+  (`codesign -d -r-`): the program's identifier, an Apple-anchored chain, a
+  Developer ID Application leaf certificate, and our Team ID. All four.
+
+  It took three rounds to get there, and the two failures in between are worth
+  recording because both looked correct:
+
+  - `codesign --verify --strict` alone pins *nothing*. It checks that a
+    signature is internally consistent, not who produced it — an unsigned
+    binary passes it, and so does `codesign --sign -`.
+  - Pinning only `subject.OU` (the Team ID) pins *who signed*, not *what was
+    signed*, and not *what kind of certificate*. Any other binary from the
+    same team passed — every MCP server we publish is a same-team release
+    asset — and so did an "Apple Development" certificate, which Xcode issues
+    automatically and which signs without a password prompt.
+
+  The checksum is a secondary, advisory check. It shares a channel with the
+  artifact it validates, so it attests transport integrity, not provenance; a
+  mismatch is fatal, a missing `.sha256` is not, because letting a forgotten
+  upload brick every clean install trades one outage for another.
+
+  `scripts/release-mcp.sh` now signs with an explicit `--identifier`, rebuilds
+  the wrapper's requirement string from the wrapper's own source, and fails the
+  release if the two disagree or if the signed binary does not satisfy them. An
+  earlier version of this check only re-verified the binary it had just signed
+  — which is trivially self-consistent — so a product rename would have shipped
+  clean and then bricked every existing install.
+
+  A locally built binary (`scripts/install.sh`) is ad-hoc signed and the gate
+  refuses it. That is the intended posture, but it broke a workflow this file
+  documents, so there is a deliberate opt-out: set `BESTASR_MCP_ALLOW_UNSIGNED=1`
+  and the wrapper runs it with a warning on every spawn. It is an environment
+  variable rather than anything auto-detected, because every "this is a dev
+  build" signal on disk is writable by whoever could plant a malicious binary.
+
+  **Known limit, stated rather than implied**: the requirement pins who signed
+  and which program, not which *version*. A party who can serve release
+  metadata can replay an older, genuinely signed release; the tag is not
+  cryptographically bound to the artifact and the checksum is advisory.
+  Rollback protection needs signed release metadata and is not attempted here.
+
 ### Added
 
 - **Apple Speech backend (#121)**: `apple-speech` — the OS-native backend
@@ -106,58 +344,380 @@ All notable changes to bestASR are documented here. The format follows
   gate benchmarks with no `--run-kind` at all), so closing it at the row type
   would trade a loud CI failure for a silently dropped row.
 
+### Changed
+
+- **FluidAudio pinned 0.15.4 → 0.15.5 (#122)**: 0.15.5 completes the Parakeet
+  Unified frontend — the CoreML preprocessor bundle is dropped in favour of a
+  native Swift mel extractor, and the streaming encoder gains a per-latency-tier
+  context suffix — which is what #123 needs. **TDT-ja was already reachable at
+  0.15.4**: `AsrModelVersion.tdtJa` and the `parakeet-0.6b-ja-coreml` repo are
+  present and byte-identical there, and the `Unified*` managers exist there too
+  — they are not byte-identical, which is the point: 0.15.5 rewrites their
+  frontend rather than introducing them. An earlier
+  version of this entry said the models "exist only in 0.15.5"; that was wrong,
+  and it put #124's *blocked by #122* premise in doubt along with it.
+
+  #110 flagged `DownloadUtils → ModelHub` as a breaking change. It is not one
+  *for this repo* — **no compiled call site references either symbol** (verified
+  repo-wide, not inferred from the build) — but two narrower claims in the first
+  version of this entry were false:
+
+  - **The `AsrModels` signatures did change.** Every public entry point took
+    `progressHandler: DownloadUtils.ProgressHandler?` and now takes
+    `progressHandler: ProgressHandler?`, as did every other consumed factory.
+    Source-compatible here only because this repo never passes one — which is a
+    different statement from "unchanged", and the issue's open question asked
+    for the first, not the second.
+  - **The consumed surface is not "entirely high-level."** The enumeration
+    omitted `DiarizerModels.downloadIfNeeded()`, `AudioConverter.resampleAudioFile`,
+    `DiarizerManager.initialize` / `.performCompleteDiarization`, and
+    `AsrModelVersion`. The first of those is a **download-layer entry point**,
+    which undercuts the framing that the download-layer rewrite cannot reach
+    this repo: it reaches it through a facade rather than by name.
+
+  Two behaviour changes on call sites this repo does use went unmentioned and
+  are benign: `AsrModels.download` now performs an extra fetch of the vocab JSON
+  (upstream #748 — the weight manifest already pins both vocab files, so the
+  newly-guaranteed fetch lands *inside* the pinned set), and
+  `performCompleteDiarization` gained a defaulted trailing `progressHandler`.
+
+  **Accuracy: an identical transcript on a corpus that could have differed.**
+
+  `ChunkProcessor` was touched by **two** upstream commits carrying **five**
+  distinct changes, not the one the first version of this entry named.
+
+  `7e856da4` (#706/#708) contributes two: `caseVariantCanonicalIds` feeds a new
+  post-merge `collapseSeamWordDuplicates` — case-gated, Latin-gated — *and* is
+  threaded into the overlap matcher itself, where `tokensMatch` went from exact
+  token-ID equality to case-folded equality. The second is easy to miss and is
+  the more interesting one: it changes which token pairs anchor the merge, i.e.
+  **where the seam is cut**, rather than what is removed afterwards.
+
+  `0ac0e414` (#683/#759) contributes three word-boundary-safe fallbacks on
+  seam-merge drop paths, keyed off `spliceSafeTokenIds`. Neither case- nor
+  Latin-gated — but all three are **strictly conditional**, differing from 0.15.4
+  only when no splice-safe token exists at the seam. Upstream's own
+  instrumentation in that commit message reports ~67 chunk-merge events over
+  ~15 minutes of deliberately adversarial agglutinative audio hitting the guarded
+  logic on ~70 % of seams and **never falling through to any of the three**. They
+  are defensive.
+
+  The first version of this entry named only the first commit, and wrote off all
+  seven of its rows on that basis. The honest decomposition is narrower:
+
+  | row | path | blind to the merge change? |
+  |---|---|---|
+  | `jfk` parakeet | 11.0 s → **one chunk** | yes — the merger never runs |
+  | `cv-zhtw-4` parakeet | 25.68 s → **two chunks** | **unknown** — it reaches `ChunkProcessor`, but whether its seams reach the *changed* merge code was never measured |
+  | 3 × sensevoice, 2 × paraformer | never enter `ChunkProcessor` at all | yes, but because of the subtree, not because of case |
+
+  So the old table could not support "accuracy is unchanged" — one of its two
+  parakeet rows was structurally blind and the other confounds six bestASR
+  versions — but it was not empty, and the reason five of its rows carried no
+  information was the ASR subtree they run in, not the absence of case.
+
+  Measured on a corpus that **can** exercise it — `osr-harvard-1`, 33.6 s of
+  English — by building the same tree against each pin in turn:
+
+  | pin | corpus | backend | WER |
+  |---|---|---|---|
+  | 0.15.4 (`b9d43724`) | `osr-harvard-1` | parakeet | **0.037500** |
+  | 0.15.5 (`19600a48`) | `osr-harvard-1` | parakeet | **0.037500** |
+
+  Bit-identical, not equal-after-rounding. The resolved version string alone
+  would not settle which code actually ran — a stale build artifact can survive
+  a pin change — and neither does the checked-out source, for the same reason.
+  The artifact to interrogate is the **binary**: `nm` on the built `bestasr`
+  reports the `ChunkProcessor.caseVariantCanonicalIds` symbol present under the
+  0.15.5 pin and absent under 0.15.4.
+
+  What this does and does not establish, stated narrowly because two earlier
+  attempts at this paragraph overstated it in opposite directions.
+
+  The transcripts are byte-identical in SRT (SHA-256 `02af260c…`) and in txt
+  (`d69786c7…`), compared byte for byte rather than by equal WER. Each pin was run twice
+  and the same-pin runs match, which bounds decoder variability rather than
+  excluding it: no run-to-run difference was observed in four runs.
+
+  **Which of the five changes actually ran was then measured, not inferred.**
+  Two earlier versions of this entry inferred it backwards from the output and
+  were wrong in opposite directions: the first said the fallbacks *were
+  exercised*, the second said **none** of the five *was reached*. Neither
+  inference was available — identical output and "not entered" are separated by
+  the whole class of entered-but-neutral, which is what this run turns out to
+  be. Instrumenting `ChunkProcessor` (3 chunks, 2 merges; the probe build's
+  transcript hash equals the clean build's, so no final-output perturbation was
+  observed — which is not the same as proving the instrumentation was
+  control-flow-neutral):
+
+  | change | measured |
+  |---|---|
+  | case-folding in the overlap matcher (`tokenIdsMatch`) | **matched twice**, on a pair 0.15.4 rejects — token ids 375 (` r`) and 518 (` R`), canonical 375. Called 844 times: 71 return early on equal ids, 773 reach the guard, 640 of those find an id absent from the map, and of the 133 with both present, 131 resolve to different canonicals |
+  | post-merge `collapseSeamWordDuplicates` | **called**, and removed no tokens (154 in, 154 out) |
+  | `0ac0e414`'s three word-boundary fallbacks | **never entered** |
+
+  So the changed predicate was evaluated and answered differently from 0.15.4 —
+  and the output is identical anyway. A counterfactual inside the same binary
+  shows where that goes: computing each merge twice, once with `caseVariantIds`
+  and once with `nil` (which reduces the matcher to `left == right`, 0.15.4's
+  behaviour), yields identical token ids **and** identical timestamps both
+  times. That isolates the incremental effect of the case-folding within a
+  0.15.5 build; it is not a 0.15.4 execution.
+
+  This is more informative than equal WER on this one corpus; it does not
+  support a general "accuracy is unchanged" claim, and it says nothing about
+  corpora whose seams differ in shape. On this corpus the case-folded matcher is
+  exercised and is output-neutral, the collapse removes nothing, and the
+  fallbacks are not reached at all. It is a measurement that could have come out
+  differently. The values are in `benchmarks/evidence/issue-122-fluidaudio-ab.json`,
+  which records what was measured; the inference is here.
+
+  Exercising the collapse's *effect* deliberately would need audio with a
+  case-variant repetition across a ~15 s boundary; entering the fallbacks would
+  need a seam with no splice-safe token, which upstream's own instrumentation
+  reached on none of ~67 adversarial chunk-merge events. Neither is in this repo's corpus set, and constructing them
+  is #123/#124 work rather than a dependency bump's.
+
+  **The earlier table was not a before/after comparison at all**, and is removed
+  rather than repaired. Its "0.15.4" column reconciles to store rows captured
+  `2026-07-05/06` under **app_version 0.10.0**; its "0.15.5" column is the
+  `2026-08-02` batch under **0.16.0** — four weeks and six bestASR versions
+  apart. A `fluid-*` batch does exist in between (24 rows on `2026-07-19` under
+  `0.14.0`), and it shares **zero corpora** with the after-batch, which is what
+  forced the older rows into the "before" column: the choice was constrained by
+  overlap, not made carelessly. The seven **stored error-rate values** are exactly
+  equal, to the last digit (the mismatched 2 dp / 1 dp rendering obscured that).
+  The rows themselves are not identical — they differ in `app_version`,
+  `decode_deterministic`, `measured_at`, `rtf`, and four of them in
+  `peak_memory_gb` — so these are seven independent executions that landed on
+  the same error rate four weeks and six app versions apart. That is strong
+  circumstantial evidence that those paths are stable, though not proof: equal
+  aggregate error rates do not by themselves establish equal transcripts. It is
+  simply not evidence about this dependency bump either way.
+
+  **The sweep on each side of the upgrade, which issue #122 asked for**, was run
+  on 2026-12-22 with `scripts/release-sweep.sh --backends
+  fluid-parakeet,fluid-sensevoice`: a release build of `main` at `83297fc`
+  (0.15.4) and one of this change's branch (0.15.5), same machine, same toolchain
+  (Apple Swift 6.4.4), the 12 canonical corpora. The branch was cut four commits
+  before `83297fc`, so the builds also differ by those (#163, #164, #165, #178). Each side wrote to its own empty
+  store, so the two conditions never share a ranking. All 12 corpora were
+  measured on both sides, and the **24 error rates are exactly equal** pair by
+  pair. The speeds are not reported: other work ran on the machine at the time.
+
+  The same two builds also transcribed 32 corpora (the canonical set and 20
+  registered ones) to SRT with parakeet, sensevoice and paraformer, plus six runs
+  with `--diarize`. **Every pair of files is byte-identical** where a transcript
+  was produced. Paraformer refuses the 15 recordings longer than 30 s, with the
+  same message on both sides, and parakeet fails on `cv-zhtw-1` on both.
+
+  Two labelling corrections while the table is being rewritten: the figures are
+  **error rates**, not "accuracy" — values like 178 % are impossible under any
+  bounded accuracy definition, and the earlier heading inverted the direction as
+  well as the meaning. And two of the seven rows were `fluid-paraformer`, which
+  the grid marks `priority: 2, verified: false` and the sweep script excludes by
+  default as "demoted for a known upstream decode bug"; stable numbers from a
+  known-broken backend evidence that the bug is stable, not that quality is
+  preserved.
+
+  Throughput moved (parakeet on `jfk` 161.6× → 126.5×, a 21.7 % single-run
+  decline). One uncontrolled run is not enough to attribute that to the
+  dependency — but calling it "not evidence of a change either way" was too
+  strong. It is weak evidence, and the honest form is that this run cannot
+  attribute the difference, not that no difference was observed.
+
+  **Comparability caveat, carried from #110's residue**: the measurement schema
+  records `app_version` (bestASR's own) but **not** the FluidAudio version, so a
+  row cannot be attributed to a dependency version from the store alone. (An
+  earlier version of this caveat said the two batches were "indistinguishable in
+  the store"; they are not — they differ in `app_version` and in
+  `decode_deterministic`. The sentence described a hypothetical confound while
+  the real one, six app versions, went unstated.) Per the standing rule that a
+  tool version change makes a new *condition*, rows either side of this bump
+  should not be ranked against each other on the strength of the schema alone;
+  the durable fix is a `build_id` or lockfile hash on the row. **#111 and #118
+  are both closed**, so that gap currently has no owner — saying it is their
+  territory would read as though someone had picked it up. It is filed with the
+  `--store-dir` gap below, which is the same store's adjacent defect.
+
+  One durable side effect is worth stating here rather than only in the evidence
+  file: an early A/B run wrote a `measurements.jsonl` row it could not label
+  honestly (stamped `app_version 0.16.0` on the 0.15.4 arm, because the schema
+  has no dependency field). That row was **removed** from a store whose own
+  documentation calls it append-only, with a machine-local backup that this repo
+  cannot audit. The re-measurement that produced the numbers above wrote nothing
+  to the store, which took routing the run through `transcribe` rather than
+  `benchmark` — see the `--store-dir` gap below.
+
+  Issue #122's second open question — whether this repo depends on the
+  experimental zh-CN CTC / Qwen3 backends dropped in 0.15.3 — is **no**, checked
+  rather than assumed: the FluidAudio-backed backends here are exactly
+  `fluid-parakeet`, `fluid-paraformer` and `fluid-sensevoice` (`ModelGrid.swift`),
+  and the repo's only `qwen3-*` rows belong to `mlx-audio`, which is unrelated.
+
+  **Barely covered here**: the diarizer subtree also moved substantially upstream
+  (`KMeansClustering`, `OfflineReconstruction`, new `ZeroVoteReembedder` /
+  `OfflineEmbeddingExtractor` / `OfflineSortformerDiarizer`), and this repo
+  consumes diarization. The six `--diarize` runs above came out identical, but no
+  DER was measured, and `scripts/validate-diarization.sh` cannot vouch for it:
+  it fails on **both** versions with the same message (one speaker found instead
+  of two), which is not caused by this change. Separately, `weights-manifest.json`
+  still pins `silero-vad-unified-256ms-v6.0.0` while 0.15.5 moved to `v6.2.1` —
+  inert today (this repo has no VAD usage and no seam verifies that repo), and
+  recorded because it demonstrates the pinning mechanism's blind spot: an
+  upstream **rename** degrades a repo from "pinned" to "effectively unverified"
+  without ever failing loudly. Not because the verifier is quiet about a missing
+  pin — it reports one — but because **nothing calls it for that repo**:
+  `verifyBundled` has call sites for `speaker-diarization` and
+  `parakeet-tdt-0.6b-v3` only, so the six `silero-vad-coreml` entries are never
+  checked at all.
+
 ### Fixed
 
-- **Router warnings never reached the user without `--explain` (#136)**: every
-  warning the router produced was folded into the `explanation` prose block,
-  which `bestasr transcribe` printed **only** under `--explain`. So the entire
-  output of a run that silently substituted a different backend was:
+- **The regression gate reported exit 0 on real regressions (#134)**: three
+  payloads made `scripts/lib/baseline-compare.py` print `✓ all corpora within
+  tolerance` and **exit 0** while a 0.99 measurement sat against a 0.05 golden.
+  This is fail-**open**, and it is categorically worse than a noisy log: a gate
+  that says *pass* when it should say *fail* is not a weakened gate, it is an
+  absent one still producing the reassuring output of a present one.
 
-  ```
-  Wrote txt transcript to …/cv-zhtw-2.txt
-  ```
+  - **Non-finite numbers.** Python's `json.load` accepts bare `NaN` /
+    `Infinity`, and *every* comparison against NaN is false — so `diff > tol`
+    was false and the entry "passed". Validation now happens **after**
+    `float()`, which is the only place it works: rejecting the literal at parse
+    time via `parse_constant` does not close the class, because `{"golden":
+    "NaN"}` is a legal JSON *string* that never triggers it while
+    `float("NaN")` still yields nan (likewise `1e999` → inf).
+  - **An unbounded `tolerance`.** This path needs no unusual number at all,
+    which is what made it hard to see: `tolerance: 1e308` rendered a 94-point
+    regression as an ordinary pass line, indistinguishable from a real one.
+    `tolerance` is now capped at **0.25**, the tightest per-field bound of the
+    three, against a committed baseline that uses 0.02 throughout. Stated
+    plainly, since the point of this change is that the prose must not flatter
+    the gate: both that ceiling and the comparison are *inclusive*, so a
+    regression of exactly 0.25 against a golden of 0 does pass. The bound
+    refuses the absurd values; the tolerance now rendered on every passing line
+    is what exposes the merely-too-lenient ones.
+  - **A garbage numeric field** raised `ValueError` mid-run. A traceback is not
+    a verdict; numeric fields now fail as a named gate error. (Scoped honestly:
+    this covers the *numeric* converter. Malformed document shapes — a
+    top-level array, a missing `corpus` or `language` key — still surface as
+    tracebacks. They all exit non-zero, so none is fail-open, but the class is
+    not uniformly handled and a shape guard after `json.load` is the follow-up.)
 
-  Warnings now print to stderr on the **default** path, after the success line:
+  `error_rate` is bounded differently on purpose: it is hazardous only when
+  *non-finite*, because a large measurement correctly **fails**. Its ceiling is
+  a garbage filter, not a security boundary.
 
-  ```
-  Wrote txt transcript to /tmp/pk.txt
-  warning: backend 'fluid-parakeet' model '0.6b-v3' does not list support for language 'zh' — output quality is not established
-  ```
+  A cross-model verification round found four more ways the same verdict could
+  come out wrong, each fixed here:
 
-  This covers the substitution notice (the #121 case), the undeclared-language
-  warning (#105), the cold-start memory-downgrade warnings and the
-  unverified-model notice (#50).
+  - **A run that compared nothing reported success.** With the baseline and the
+    measured set both empty, every loop was a no-op and the gate printed
+    `all 0 corpora within tolerance` and exited 0 — so a fetch that produced no
+    measurements read as *this release is safe*. A gate that verified no corpora
+    has not passed; it has not run.
+  - **A measurement judged against a different metric's golden.** `metric` was
+    validated on the baseline side and never compared across, so a WER number
+    could be scored against a CER threshold.
+  - **A repeated JSON key hid the real threshold.** Python keeps the *last*
+    value, so `{"golden": 0.9, "golden": 0.01}` silently became 0.01 — a decoy
+    in the one file whose purpose is to be auditable by reading it. The existing
+    duplicate-*corpus* check does not see this: that compares entries, this is
+    one key repeated inside a single entry. The check runs in the work-list
+    stage, the first reader of the raw file, as well as in the compare stage.
+  - **A boolean laundered into a measurement.** `bool` subclasses `int`, so
+    `float(true)` is 1.0 and a bare `true` passed every bound as an ordinary
+    number.
 
-  - **`--explain` output is unchanged** on a terminal, and does not repeat the
-    warnings outside the explanation block. With both streams redirected into
-    one file, the success line now comes first there too; it used to arrive last
-    because `print` buffers when stdout is not a terminal.
-  - **The unverified-model notice (#50) is now in both `reason` and `warnings`**
-    of a recommendation. It used to be in `reason` only, so the default path
-    could not see it. The `reason` entry stays, so a client of the `recommend`
-    JSON (also returned by the MCP tool) that reads only `reason` keeps finding
-    it; `warnings` gains one entry.
-  - **The quality-floor bypass notice stays in `reason` only**, as
-    `openspec/specs/asr-routing/spec.md` requires.
-  - **Writing to a closed stderr no longer aborts a finished run.**
-    `FileHandle.write(_:)` raises an uncatchable exception when the write fails,
-    so `2>&-` ended a successful run with SIGABRT (exit 134). Router diagnostics
-    and the CLI's typed failures now go through `ConsoleLine` (`fwrite` plus a
-    flush), which also keeps text after an embedded NUL. A reader of stderr that
-    has exited no longer ends a finished run with SIGPIPE either. Limits: in
-    both cases the warnings are lost and the run exits 0; the CLI's `error:`
-    channel can still raise SIGPIPE; short writes are not retried.
-  - **Tests run the command.** `bestasr-diagnostics-probe` executes the real
-    `transcribe` command body in a subprocess with a stub engine, and the tests
-    read both descriptors. The root command's own dispatch is not covered by it.
+  A second verification round found that bounding `tolerance` had closed one
+  handle of a two-handled lever, and named the other:
 
-  `openspec/specs/cli/spec.md` now lists every key of the `recommend` payload:
-  `warnings`, `profile` and `language` had never been specified, and `measured`
-  is absent rather than `null` without benchmark data.
+  - **An inflated `golden` bought exactly the slack a wide `tolerance` was
+    refused.** The decision is `actual - golden > tol`, so the gate passes
+    anything at or below **`golden + tolerance`** — that sum is the effective
+    threshold, and the two fields enter it identically. A `golden` of 2.0 with
+    an honest `tolerance` of 0.02 admitted every physically possible error
+    rate, and the tolerance newly rendered on the pass line read a reassuring
+    `0.0200`, because the number that had moved was not the one being shown.
+    Reproduced against the real committed baseline with a single field edited.
+    The bound is now on **the sum** (`≤ 0.5`, against a committed maximum of
+    0.1749) — the only bound invariant to trading one handle for the other.
+    `golden`'s separate ceiling was **deleted**: with the sum bounded it could
+    never be the guard that fired, and mutation testing put it at 0 of 34
+    assertions. A constant no test can distinguish from its absence is not a
+    guard.
+  - **A truncated comparison still reported success.** Closing the empty case
+    closed cardinality 0, not 1-of-N. Both sides of the comparison derive from
+    the same `baseline.json` — the worklist stage reads it and the assembler
+    iterates it — so deleting entries shrinks the baseline, the work list and
+    the measured set together, and the gate prints `all 1 corpora within
+    tolerance` over a release that verified one twelfth of what it should
+    have. By pure deletion, with no unusual value anywhere. The expected corpus
+    set is now pinned in `benchmarks/baseline-meta.json` and supplied to the
+    compare stage by the gate, so truncating the baseline requires a second,
+    deliberate edit to the file that carries the seeding provenance. A run with
+    no anchor says so on stdout rather than passing quietly — a completeness
+    check that can be skipped by omitting a key is the shape of the hole it
+    closes.
+  - **`OverflowError` escaped the numeric converter.** JSON has no integer
+    width limit, so a bare 400-digit literal parses to an arbitrary-precision
+    `int` and `float()` raises — neither `TypeError` nor `ValueError`. Exits
+    non-zero, so never a bypass, but it reached the log as a stack trace where
+    the verdict belongs. Universal, not version-specific. Rejected values are
+    now also truncated at 120 characters, so a hostile field cannot become the
+    log.
 
-  Not covered: a run whose *substituted* engine then fails does not print the
-  substitution warning (#148). `diagnose` and `recommend` were already
-  unaffected, and `benchmark` does not call the router.
+  A third round found that the completeness anchor could be switched off by
+  omitting a key — the shape the fix was written against, one layer out — and
+  that three guards had no test that could tell them from their absence:
+
+  - **The anchor is now an invariant of the gate, not a nicety.**
+    `scripts/regression-gate.sh` knows which baseline it is running, so for the
+    repo's own it now **fails** when `baseline-meta.json` is missing,
+    unreadable, or its `corpora` is absent / null / not a non-empty array of
+    unique strings; an overridden `BESTASR_BASELINE` warns instead. The compare
+    stage keeps tolerating an absent anchor with a printed NOTE, because a stdin
+    filter genuinely cannot know whether it was handed a whole sweep — the
+    invariant belongs where the answer is knowable. This also upgrades the #48
+    model-artifact pin, which used to be skipped **silently** when that same
+    file was missing.
+  - **A satisfied anchor now says so** (`completeness: N corpora pinned by … —
+    verified`). Its only previous evidence was the *absence* of the warning,
+    which asks a reader to already know the warning exists — the same argument
+    this entry makes for rendering the tolerance on passing lines.
+  - **`error_rate: false`** was the one boolean position still able to flip a
+    verdict, and nothing tested it: `float(false)` is `0.0`, a boolean laundered
+    into a *perfect score* rather than a bad one. Every other position became
+    redundantly covered once `golden` was bounded at 0.5 — which had quietly
+    made the existing boolean test vacuous.
+  - `expected_corpora` is shape-checked before use (a bare string would have
+    been iterated character-wise; an int or a nested list raised a traceback),
+    the anchor names the file it actually read rather than the default path, its
+    corpus lists are length-capped, and the sum-bound message renders at 17
+    significant digits so a rejected value cannot print as *equal* to the
+    threshold it exceeded.
+
+  A fourth round found that the gate and its own pre-flight could disagree:
+
+  - **What is validated is what is compared.** The pre-flight checked the corpus
+    list and the comparison read the file again minutes later, so a file that
+    changed in between lost the anchor. The validated list is now a snapshot.
+  - **The repo's baseline is recognised by file identity**, so a relative path
+    or a symlink to it no longer gets the lenient treatment of an override.
+  - **An override's unusable anchor is only a warning.** It used to be warned
+    about and then refused. The repo's own `baseline-meta.json` is no longer
+    applied to an overridden baseline that happens to sit next to it.
+
+  Nine guards were measured by deleting each and counting the failed assertions;
+  none scored zero. **`scripts/mutation-check.sh`** lists them and repeats the
+  measurement: it works in a temporary git worktree, requires the unmodified
+  tree to pass first, and fails if a guard scores zero.
+
+  Passing lines now render **the tolerance they were judged against**. Auditing
+  a pass is the whole purpose of this log, and the one number that could expose
+  a rigged pass appeared only on *failing* lines — a reader checking a green run
+  had no way to see that the bar had been lowered to meet it.
 
 - **`--backend apple-speech` was silently substituted (#121)**: `Router`'s
   backend-membership list omitted the new backend, so an explicit `--backend

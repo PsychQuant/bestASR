@@ -48,7 +48,7 @@ public enum ModelGrid {
     /// engine. Distinct from the mlx-audio parakeet REFERENCE row — same
     /// family, different backend id, and this one enumerates as a benchmark
     /// candidate. Model weights are managed by the pinned FluidAudio release
-    /// (SwiftPM exact: 0.15.4 is the supply-chain anchor; no per-file HF
+    /// (SwiftPM exact: 0.15.5 is the supply-chain anchor; no per-file HF
     /// revision pin at this layer). `verified` = live-measured on-device
     /// (2026-07-06, task 4.1: WER 0.0% / 161.6x realtime on the en probe;
     /// the repo id is the one FluidAudio actually downloaded from).
@@ -75,8 +75,9 @@ public enum ModelGrid {
     ///   ~6x realtime and ~1.1 GB peak. Verified, priority 1. Output script
     ///   is Simplified (metric comparison folds Han, #34 D7; delivery-script
     ///   preference is a separate concern).
-    /// - paraformer large-zh: FluidAudio 0.15.4 emits un-detokenized BPE
-    ///   subwords ("n@@个s@@…的的的…", CER 1.67-2.07) — unusable until the
+    /// - paraformer large-zh: FluidAudio emits un-detokenized BPE subwords
+    ///   ("n@@个s@@…的的的…", CER 1.67-2.07 at 0.15.4; the transcripts are
+    ///   byte-identical at 0.15.5, #122) — unusable until the
     ///   upstream decode bug is fixed. Wiring kept, priority 2 so the default
     ///   benchmark sweep never pays its download; no repo id on an
     ///   unverified row (invariant).

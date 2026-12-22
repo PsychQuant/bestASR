@@ -45,7 +45,7 @@ recommendations**, **stable fallback**, and **clear explanations**.
 ## Install
 
 ```bash
-git clone https://github.com/PsychQuant/bestASR.git
+git clone https://github.com/bestLocalAI/bestASR.git
 cd bestASR
 bash scripts/install.sh        # builds + installs to ~/bin, verifies backends
 ```
@@ -68,7 +68,7 @@ a notarized binary auto-downloaded on first use) and the workflow **skills**
 `srt-proofread` — three-axis proofreading with immutable timecodes):
 
 ```bash
-claude plugin marketplace add PsychQuant/bestASR
+claude plugin marketplace add bestLocalAI/bestASR
 claude plugin install bestasr@bestasr        # MCP tools + skills, ready to use
 ```
 
@@ -87,7 +87,7 @@ The workflow skills shell out to the `bestasr` **CLI** for the actual ASR, so
 install it once too (agents can run this):
 
 ```bash
-git clone https://github.com/PsychQuant/bestASR.git && cd bestASR && bash scripts/install.sh
+git clone https://github.com/bestLocalAI/bestASR.git && cd bestASR && bash scripts/install.sh
 ```
 
 After that, asking Claude "transcribe this YouTube link for me" routes through
@@ -329,7 +329,7 @@ your vocabulary — and an agent can proofread the result:
 
 ```bash
 # 1. Distill documents (pdf/docx/…) into context.json — agent skill
-claude plugin marketplace add PsychQuant/bestASR
+claude plugin marketplace add bestLocalAI/bestASR
 #    then ask Claude to run the context-ingest skill on your docs folder
 
 # 2. Transcribe with context (auto-resolves --context-dir >
@@ -514,12 +514,12 @@ so honestly and point you at `bestasr benchmark`.
 ## Ecosystem
 
 The bestASR family is grouped by the `bestASR-` name prefix and the
-[`bestasr` topic](https://github.com/search?q=org%3APsychQuant+topic%3Abestasr&type=repositories):
+[`bestasr` topic](https://github.com/search?q=org%3AbestLocalAI+topic%3Abestasr&type=repositories):
 
 | Repo | Role |
 |------|------|
-| [bestASR](https://github.com/PsychQuant/bestASR) | The product — benchmark-driven ASR router. The measurement instrument is built in (`bestasr benchmark` → store → routing), and releases are gated by the in-repo regression baseline (`benchmarks/baseline.json`). |
-| [bestASR-bench](https://github.com/PsychQuant/bestASR-bench) | Public evidence — community benchmark corpus, submitted measurements, and the leaderboard (including per-version snapshots grouped by `app_version`). Contribute via the `bench-contribute` skill; after each release, `scripts/release-sweep.sh` measures the runnable candidates over the canonical corpora deterministically and `bestasr bench submit` shares the snapshot. |
+| [bestASR](https://github.com/bestLocalAI/bestASR) | The product — benchmark-driven ASR router. The measurement instrument is built in (`bestasr benchmark` → store → routing), and releases are gated by the in-repo regression baseline (`benchmarks/baseline.json`). |
+| [bestASR-bench](https://github.com/bestLocalAI/bestASR-bench) | Public evidence — community benchmark corpus, submitted measurements, and the leaderboard (including per-version snapshots grouped by `app_version`). Contribute via the `bench-contribute` skill; after each release, `scripts/release-sweep.sh` measures the runnable candidates over the canonical corpora deterministically and `bestasr bench submit` shares the snapshot. |
 
 ## Development
 

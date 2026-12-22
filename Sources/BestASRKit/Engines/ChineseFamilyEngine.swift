@@ -7,7 +7,7 @@ import Foundation
 /// requests only ever see Whisper". Zero new dependencies: both managers
 /// ship inside the exact-pinned FluidAudio release, same as Parakeet (#35).
 ///
-/// API mapping (FluidAudio 0.15.4 → BestASRKit):
+/// API mapping (FluidAudio 0.15.5 → BestASRKit):
 ///
 /// | FluidAudio                                    | here                       |
 /// |-----------------------------------------------|----------------------------|
@@ -50,6 +50,10 @@ struct FluidAudioSenseVoicePipeline: TextTranscribing {
 /// the backend id and pipeline factory are the only differences.
 public struct ChineseFamilyEngine: Engine {
     public let id: BackendID
+
+    /// Paraformer / SenseVoice take no conditioning text. The family shares one
+    /// engine type, so the declaration is shared too.
+    public let promptCapability: PromptCapability = .unsupported
 
     let probeDuration: @Sendable (String) throws -> TimeInterval
     let pipelineFactory: @Sendable (String) async throws -> any TextTranscribing

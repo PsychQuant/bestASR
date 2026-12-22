@@ -7,7 +7,7 @@ import Foundation
 
 /// Default community targets; every CLI command takes overrides.
 public enum BenchTargets {
-    public static let benchRepo = "PsychQuant/bestASR-bench"
+    public static let benchRepo = "bestLocalAI/bestASR-bench"
     /// The community org's HF dataset. Manifest hf_*_path values are
     /// namespace-relative, so a future namespace move stays a one-line bump
     /// (and HF keeps a redirect from the old name, so pinned older clients

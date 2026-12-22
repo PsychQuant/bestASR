@@ -43,24 +43,89 @@ public struct ContextDocument: Codable, Sendable, Equatable {
         self.notes = notes
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case version, language, terms, names, phrases, notes
+    }
+
+    /// A file without `version` predates the field and is read as version 1
+    /// (#209): early context-ingest runs wrote v1 documents without it. Only an
+    /// absent key qualifies — an explicit `null` is a malformed value, so it is
+    /// decoded as an Int and refused like any other wrong type.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = container.contains(.version)
+            ? try container.decode(Int.self, forKey: .version)
+            : ContextDocument.supportedVersion
+        language = try container.decodeIfPresent(String.self, forKey: .language)
+        terms = try container.decodeIfPresent([String].self, forKey: .terms)
+        names = try container.decodeIfPresent([Name].self, forKey: .names)
+        phrases = try container.decodeIfPresent([String].self, forKey: .phrases)
+        notes = try container.decodeIfPresent(String.self, forKey: .notes)
+    }
+
     /// Decode + validate a context.json payload. Malformed JSON and unknown
-    /// versions are usage errors naming the file (spec scenarios).
+    /// versions are usage errors naming the file (spec scenarios); a field
+    /// that is missing or has the wrong type is named in the message.
     public static func load(data: Data, fileName: String) throws -> ContextDocument {
         let document: ContextDocument
         do {
             document = try JSONDecoder().decode(ContextDocument.self, from: data)
         } catch {
             throw BestASRError.usage(
-                "cannot parse \(fileName): \(error.localizedDescription); "
-                    + "expected a version-\(supportedVersion) context document"
+                "cannot parse \(fileName): \(describe(error, data: data)); "
+                    + "expected a version-\(supportedVersion) context document. "
+                    + otherDirectoryHint
             )
         }
         guard document.version == supportedVersion else {
             throw BestASRError.usage(
                 "\(fileName) declares version \(document.version); "
-                    + "version \(supportedVersion) is supported"
+                    + "version \(supportedVersion) is supported. " + otherDirectoryHint
             )
         }
         return document
+    }
+
+    /// The way out when a context.json cannot be used (#209).
+    private static let otherDirectoryHint =
+        "To transcribe without it, pass another folder as the context directory "
+        + "(--context-dir, or context_dir over MCP)"
+
+    /// Say which field is at fault. Foundation's own description of a
+    /// missing key reads "The data couldn't be read because it is missing.",
+    /// which sounds like a missing file (#209).
+    ///
+    /// Foundation reports a number that does not fit the expected integer
+    /// (`1.5`, or one beyond `Int`) exactly like broken syntax, without a path.
+    /// `data` is what tells the two apart.
+    static func describe(_ error: Error, data: Data? = nil) -> String {
+        guard let decodingError = error as? DecodingError else {
+            return error.localizedDescription
+        }
+        func path(_ codingPath: [CodingKey], _ last: CodingKey? = nil) -> String {
+            let keys = codingPath + (last.map { [$0] } ?? [])
+            let parts = keys.map { key in key.intValue.map { "[\($0)]" } ?? key.stringValue }
+            let joined = parts.joined(separator: ".").replacingOccurrences(of: ".[", with: "[")
+            return joined.isEmpty ? "the top level" : "`\(joined)`"
+        }
+        switch decodingError {
+        case .keyNotFound(let key, let context):
+            return "required field \(path(context.codingPath, key)) is missing"
+        case .typeMismatch(let type, let context):
+            return "field \(path(context.codingPath)) has the wrong type (expected \(type))"
+        case .valueNotFound(let type, let context):
+            return "field \(path(context.codingPath)) is null (expected \(type))"
+        case .dataCorrupted(let context):
+            if context.codingPath.isEmpty {
+                if let data, (try? JSONSerialization.jsonObject(with: data)) != nil {
+                    // `version` is the only integer in the schema.
+                    return "field `version` is not a whole number bestasr can read"
+                }
+                return "the file is not valid JSON"
+            }
+            return "field \(path(context.codingPath)) is invalid: \(context.debugDescription)"
+        @unknown default:
+            return error.localizedDescription
+        }
     }
 }

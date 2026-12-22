@@ -4,9 +4,10 @@ import Foundation
 
 /// FluidAudio Parakeet backend (#35, spec parakeet-engine) — the first
 /// non-Whisper family in the competition pool, zero new dependencies
-/// (FluidAudio 0.15.4 is already exact-pinned for diarization, #25).
+/// (FluidAudio 0.15.5 is already exact-pinned for diarization, #25).
 ///
-/// API mapping (task 1.1 spike, FluidAudio 0.15.4 → BestASRKit):
+/// API mapping (current FluidAudio 0.15.5 → BestASRKit; originally validated by
+/// the task 1.1 spike against 0.15.4, and re-checked by compiling at 0.15.5):
 ///
 /// | FluidAudio                                              | here                          |
 /// |---------------------------------------------------------|-------------------------------|
@@ -95,6 +96,13 @@ struct FluidAudioParakeetPipeline: ParakeetTranscribing {
 public struct ParakeetEngine: Engine {
     public let id: BackendID = .fluidParakeet
 
+    /// Parakeet is a transducer/CTC model — there is no conditioning-text input
+    /// to give it. Measured directly: with a 49-term context injected, it hit
+    /// none of the target terms, while the same audio through a Whisper backend
+    /// picked them up. Declaring this is what stops the CLI reporting an
+    /// injection that cannot happen.
+    public let promptCapability: PromptCapability = .unsupported
+
     /// Inter-token silence that starts a new raw segment.
     static let segmentGapSeconds: TimeInterval = 0.8
 
@@ -169,7 +177,9 @@ public struct ParakeetEngine: Engine {
             )
         }
 
-        // Duration fallback (#69): FluidAudio 0.15.4 returns duration 0,
+        // Duration fallback (#69): FluidAudio 0.15.4 returns duration 0
+        // (observed at 0.15.4; NOT re-verified at 0.15.5 — the guard is kept
+        // because a stale guard costs nothing and an unchecked removal could),
         // which collapses the #53 sanitizer's upper bound to a zero point —
         // every real timing gets distrusted and the SRT cue becomes
         // 00:00:00 --> 00:00:00. Never trust the upstream field alone: fall

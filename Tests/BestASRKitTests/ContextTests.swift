@@ -44,6 +44,93 @@ struct ContextSchemaTests {
             _ = try ContextDocument.load(data: Data("not json".utf8), fileName: "context.json")
         }
     }
+
+    @Test func `A file without version is read as version 1`() throws {
+        // #209: early context-ingest runs wrote v1 documents without the field.
+        let json = #"{"terms": ["alpha"], "names": [{"name": "鄭澈"}], "phrases": ["beta gamma"]}"#
+        let doc = try ContextDocument.load(data: Data(json.utf8), fileName: "ctx/context.json")
+        #expect(doc.version == 1)
+        #expect(doc.terms == ["alpha"])
+        #expect(doc.names?.first?.name == "鄭澈")
+        #expect(doc.phrases == ["beta gamma"])
+    }
+
+    @Test func `A number that is no whole version is not reported as broken JSON`() {
+        for (json, expected) in [
+            (#"{"version": 1.5}"#, "`version`"),
+            (#"{"version": 99999999999999999999}"#, "`version`"),
+            (#"{"version": 1"#, "not valid JSON"),
+        ] {
+            do {
+                _ = try ContextDocument.load(data: Data(json.utf8), fileName: "context.json")
+                Issue.record("expected a usage error for \(json)")
+            } catch let error as BestASRError {
+                let message = error.errorDescription ?? ""
+                #expect(message.contains(expected), "\(json): \(message)")
+                #expect(message.contains("not valid JSON") == (expected == "not valid JSON"))
+            } catch { Issue.record("unexpected error type: \(error)") }
+        }
+    }
+
+    @Test func `An explicit null version is refused, not read as version 1`() {
+        // Only an absent key is an early v1 file; null is a malformed value.
+        do {
+            _ = try ContextDocument.load(
+                data: Data(#"{"version": null, "terms": ["alpha"]}"#.utf8), fileName: "context.json")
+            Issue.record("expected a usage error")
+        } catch let error as BestASRError {
+            #expect((error.errorDescription ?? "").contains("`version`"))
+        } catch { Issue.record("unexpected error type: \(error)") }
+    }
+
+    @Test func `An unsupported version also says how to transcribe without the file`() {
+        do {
+            _ = try ContextDocument.load(data: Data(#"{"version": 99}"#.utf8), fileName: "context.json")
+            Issue.record("expected a usage error")
+        } catch let error as BestASRError {
+            let message = error.errorDescription ?? ""
+            #expect(message.contains("99"))
+            #expect(message.contains("context_dir"))
+        } catch { Issue.record("unexpected error type: \(error)") }
+    }
+
+    @Test func `A missing field is named in the error together with the file`() {
+        do {
+            _ = try ContextDocument.load(
+                data: Data(#"{"version": 1, "names": [{"aliases": ["Che"]}]}"#.utf8),
+                fileName: "ctx/context.json")
+            Issue.record("expected a usage error")
+        } catch let error as BestASRError {
+            let message = error.errorDescription ?? ""
+            #expect(message.contains("ctx/context.json"))
+            #expect(message.contains("`names[0].name`"))
+            #expect(message.contains("missing"))
+            #expect(message.contains("context_dir"))
+            #expect(!message.contains("couldn’t be read"))
+            #expect(error.exitCode == 2)
+        } catch { Issue.record("unexpected error type: \(error)") }
+    }
+
+    @Test func `A field of the wrong type is named in the error`() {
+        do {
+            _ = try ContextDocument.load(
+                data: Data(#"{"version": 1, "terms": "alpha"}"#.utf8), fileName: "context.json")
+            Issue.record("expected a usage error")
+        } catch let error as BestASRError {
+            let message = error.errorDescription ?? ""
+            #expect(message.contains("`terms`"))
+            #expect(message.contains("wrong type"))
+        } catch { Issue.record("unexpected error type: \(error)") }
+    }
+
+    @Test func `Invalid JSON says so instead of naming a field`() {
+        do {
+            _ = try ContextDocument.load(data: Data("not json".utf8), fileName: "context.json")
+            Issue.record("expected a usage error")
+        } catch let error as BestASRError {
+            #expect((error.errorDescription ?? "").contains("not valid JSON"))
+        } catch { Issue.record("unexpected error type: \(error)") }
+    }
 }
 
 // MARK: - 1.2 Three-layer resolution (spec: Resolve the context directory by three-layer precedence)
