@@ -256,8 +256,21 @@ All notable changes to bestASR are documented here. The format follows
   circumstantial evidence that those paths are stable, though not proof: equal
   aggregate error rates do not by themselves establish equal transcripts. It is
   simply not evidence about this dependency bump either way.
-  Issue #122 asked for a sweep on **each side** of the upgrade, and only the
-  after side was ever run.
+
+  **The sweep on each side of the upgrade, which issue #122 asked for**, was run
+  on 2026-12-22 with `scripts/release-sweep.sh --backends
+  fluid-parakeet,fluid-sensevoice`: one release build of `main` before this
+  change (0.15.4) and one of this change (0.15.5), same machine, same toolchain
+  (Apple Swift 6.4.4), the 12 canonical corpora. Each side wrote to its own empty
+  store, so the two conditions never share a ranking. All 12 corpora were
+  measured on both sides, and the **24 error rates are exactly equal** pair by
+  pair. The speeds are not reported: other work ran on the machine at the time.
+
+  The same two builds also transcribed 32 corpora (the canonical set and 20
+  registered ones) to SRT with parakeet, sensevoice and paraformer, plus six runs
+  with `--diarize`. **Every pair of files is byte-identical** where a transcript
+  was produced. Paraformer refuses the 15 recordings longer than 30 s, with the
+  same message on both sides, and parakeet fails on `cv-zhtw-1` on both.
 
   Two labelling corrections while the table is being rewritten: the figures are
   **error rates**, not "accuracy" — values like 178 % are impossible under any
@@ -303,12 +316,13 @@ All notable changes to bestASR are documented here. The format follows
   `fluid-parakeet`, `fluid-paraformer` and `fluid-sensevoice` (`ModelGrid.swift`),
   and the repo's only `qwen3-*` rows belong to `mlx-audio`, which is unrelated.
 
-  **Not covered here**: the diarizer subtree also moved substantially upstream
+  **Barely covered here**: the diarizer subtree also moved substantially upstream
   (`KMeansClustering`, `OfflineReconstruction`, new `ZeroVoteReembedder` /
   `OfflineEmbeddingExtractor` / `OfflineSortformerDiarizer`), and this repo
-  consumes diarization. No DER row exists on either side of the bump and
-  `scripts/validate-diarization.sh` was not run, so that surface is
-  **unestablished rather than unchanged**. Separately, `weights-manifest.json`
+  consumes diarization. The six `--diarize` runs above came out identical, but no
+  DER was measured, and `scripts/validate-diarization.sh` cannot vouch for it:
+  it fails on **both** versions with the same message (one speaker found instead
+  of two), which is not caused by this change. Separately, `weights-manifest.json`
   still pins `silero-vad-unified-256ms-v6.0.0` while 0.15.5 moved to `v6.2.1` —
   inert today (this repo has no VAD usage and no seam verifies that repo), and
   recorded because it demonstrates the pinning mechanism's blind spot: an

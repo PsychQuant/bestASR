@@ -155,9 +155,9 @@ import Testing
 ///   Nothing here reads affirmation or negation, and binding English polarity
 ///   is not attempted — so the sentence a reader quotes is the part no test
 ///   defends, sitting beside the figure that is defended.
-/// - **One relation reads another file, and one reads shipped code.** The arm
-///   under test must carry the revision `Package.resolved` pins; `metric.kind`
-///   must be what `LanguageResolver` returns for `session.language`. Nothing
+/// - **One relation reads another file, and one reads shipped code.** While
+///   `Package.resolved` pins one of the two versions, that arm must carry the
+///   revision it records; `metric.kind` must be what `LanguageResolver` returns for `session.language`. Nothing
 ///   else here opens anything outside `benchmarks/evidence/`.
 ///
 ///   There were four, until round 23. Three read `scripts/fetch-corpora.sh` by
@@ -893,39 +893,29 @@ struct EvidenceFileTests {
             return revA != revB && exeA != exeB
         },
         // …and which arm is which. Differing from each other left the labels
-        // free: the two revisions could be exchanged, so the arm named for the
-        // pin under test carried the revision of the pin it is being compared
-        // against. The arm whose key is the version `Package.resolved` pins must
-        // carry the revision it pins; the other must not. If the package is ever
-        // bumped past both arms this fails, which is correct — the evidence then
-        // describes a dependency the repo no longer builds against.
-        //
-        // This binds **one** arm. `Package.resolved` records the current pin and
-        // nothing else, so the baseline arm is pinned separately below — the
-        // label used to say "each arm" and claim both.
-        Relation(label: "the arm under test carries the revision `Package.resolved` records") { json in
-            guard let pin = pinnedFluidAudio,
-                let arms = json["arms"] as? [String: Any],
-                let underTest = arms[pin.version] as? [String: Any],
-                underTest["fluidaudio_revision"] as? String == pin.revision
-            else { return false }
-            let others = arms.compactMap { key, value -> String? in
-                guard key != pin.version, let arm = value as? [String: Any] else { return nil }
-                return arm["fluidaudio_revision"] as? String
-            }
-            return !others.isEmpty && others.allSatisfy { $0 != pin.revision }
+        // free: the two revisions could be exchanged, so the arm named for one
+        // pin carried the revision of the other. Both are the upstream tag
+        // revisions, as literals: this file records a finished experiment, and
+        // what the repo builds against later does not change what it measured.
+        // v0.15.4 was confirmed with `git ls-remote --tags` against
+        // FluidInference/FluidAudio; v0.15.5 is what `Package.resolved` recorded
+        // for that pin.
+        Relation(label: "each arm carries the upstream revision of the version it is named for") { json in
+            guard let arms = json["arms"] as? [String: Any] else { return false }
+            let revisions = arms.compactMapValues { ($0 as? [String: Any])?["fluidaudio_revision"] as? String }
+            return revisions == [
+                "0.15.4": "b9d43724cbdb5a980e441fd54180964e94d470f7",
+                "0.15.5": "19600a485baa4998812e4654b70d2bab8f2c9949",
+            ]
         },
-        // The baseline arm, which `Package.resolved` cannot speak for. Left to
-        // "differs from the other arm", it accepted any forty hex characters —
-        // so the file could claim an A/B against 0.15.4 while naming a commit
-        // that does not exist. This is the upstream `v0.15.4` tag, confirmed in
-        // round 20 with `git ls-remote --tags` against FluidInference/FluidAudio.
-        Relation(label: "the baseline arm carries the upstream v0.15.4 tag revision") { json in
-            guard let arms = json["arms"] as? [String: Any],
-                let baseline = arms["0.15.4"] as? [String: Any]
+        // While the repo still pins one of the two versions, the lockfile — which
+        // a tool writes — must agree with that arm. After the next upgrade it
+        // pins neither, and there is nothing to compare.
+        Relation(label: "`Package.resolved` agrees with the arm of the version it pins") { json in
+            guard let pin = pinnedFluidAudio, let arms = json["arms"] as? [String: Any]
             else { return false }
-            return baseline["fluidaudio_revision"] as? String
-                == "b9d43724cbdb5a980e441fd54180964e94d470f7"
+            guard let arm = arms[pin.version] as? [String: Any] else { return true }
+            return arm["fluidaudio_revision"] as? String == pin.revision
         },
         Relation(label: "the nm counts differ between arms — the A/B result itself") { json in
             guard let arms = json["arms"] as? [String: Any],
@@ -1483,9 +1473,9 @@ struct EvidenceFileTests {
     // MARK: - 5. The external anchor still parses
 
     /// `Package.resolved` is the one file outside the evidence that anything
-    /// here reads. Exactly one relation consults it — the arm under test must
-    /// carry the revision it pins; the baseline arm is checked against a literal
-    /// here. When the file is edited past what the parse follows, that relation
+    /// here reads. Exactly one relation consults it: the arm of the version it
+    /// pins must carry the revision it records. Both arms are also checked
+    /// against literals here. When the file is edited past what the parse follows, that relation
     /// fails saying the *evidence* does not hold — a diagnostic that sends a
     /// maintainer to re-run a benchmark, which is both wrong and expensive. So
     /// say which file stopped parsing, first.
@@ -1517,7 +1507,7 @@ struct EvidenceFileTests {
     @Test func `the external anchor still parses`() {
         #expect(
             Self.pinnedFluidAudio != nil,
-            "Package.resolved no longer parses — the arm-under-test revision relation below cannot run, and the failure it reports is about that file, not about the evidence")
+            "Package.resolved no longer parses — the relation that compares it with the evidence cannot run, and the failure it reports is about that file, not about the evidence")
     }
 
     // MARK: - 6. The laws hold, and so do the declared observations
