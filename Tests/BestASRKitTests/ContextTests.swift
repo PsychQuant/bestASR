@@ -55,6 +55,23 @@ struct ContextSchemaTests {
         #expect(doc.phrases == ["beta gamma"])
     }
 
+    @Test func `A number that is no whole version is not reported as broken JSON`() {
+        for (json, expected) in [
+            (#"{"version": 1.5}"#, "`version`"),
+            (#"{"version": 99999999999999999999}"#, "`version`"),
+            (#"{"version": 1"#, "not valid JSON"),
+        ] {
+            do {
+                _ = try ContextDocument.load(data: Data(json.utf8), fileName: "context.json")
+                Issue.record("expected a usage error for \(json)")
+            } catch let error as BestASRError {
+                let message = error.errorDescription ?? ""
+                #expect(message.contains(expected), "\(json): \(message)")
+                #expect(message.contains("not valid JSON") == (expected == "not valid JSON"))
+            } catch { Issue.record("unexpected error type: \(error)") }
+        }
+    }
+
     @Test func `An explicit null version is refused, not read as version 1`() {
         // Only an absent key is an early v1 file; null is a malformed value.
         do {

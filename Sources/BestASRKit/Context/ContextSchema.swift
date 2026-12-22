@@ -72,7 +72,7 @@ public struct ContextDocument: Codable, Sendable, Equatable {
             document = try JSONDecoder().decode(ContextDocument.self, from: data)
         } catch {
             throw BestASRError.usage(
-                "cannot parse \(fileName): \(describe(error)); "
+                "cannot parse \(fileName): \(describe(error, data: data)); "
                     + "expected a version-\(supportedVersion) context document. "
                     + otherDirectoryHint
             )
@@ -94,7 +94,11 @@ public struct ContextDocument: Codable, Sendable, Equatable {
     /// Say which field is at fault. Foundation's own description of a
     /// missing key reads "The data couldn't be read because it is missing.",
     /// which sounds like a missing file (#209).
-    static func describe(_ error: Error) -> String {
+    ///
+    /// Foundation reports a number that does not fit the expected integer
+    /// (`1.5`, or one beyond `Int`) exactly like broken syntax, without a path.
+    /// `data` is what tells the two apart.
+    static func describe(_ error: Error, data: Data? = nil) -> String {
         guard let decodingError = error as? DecodingError else {
             return error.localizedDescription
         }
@@ -113,6 +117,10 @@ public struct ContextDocument: Codable, Sendable, Equatable {
             return "field \(path(context.codingPath)) is null (expected \(type))"
         case .dataCorrupted(let context):
             if context.codingPath.isEmpty {
+                if let data, (try? JSONSerialization.jsonObject(with: data)) != nil {
+                    // `version` is the only integer in the schema.
+                    return "field `version` is not a whole number bestasr can read"
+                }
                 return "the file is not valid JSON"
             }
             return "field \(path(context.codingPath)) is invalid: \(context.debugDescription)"
