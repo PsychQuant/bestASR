@@ -71,9 +71,21 @@ META="${BESTASR_BASELINE_META:-$(dirname "$BASELINE")/baseline-meta.json}"
 # This also upgrades the model-artifact pin below (#48): a MISSING meta file used
 # to skip that whole block with no message at all. Two verdict-critical inputs now
 # live in this file; neither may vanish quietly.
+#
+# Which baseline is running is decided by file identity (-ef), not by comparing
+# path strings: a relative path or a symlink to the repo's own file is still the
+# repo's own file. The validated list is written to $TMP/anchor.json and the
+# assembler below reads ONLY that snapshot, so what was checked here is what gets
+# compared, even if the meta file changes while the benchmarks run.
+IS_REPO_BASELINE=0
+if [ "$BASELINE" -ef "$DEFAULT_BASELINE" ]; then IS_REPO_BASELINE=1; fi
 META_PROBLEM=""
 if [ ! -f "$META" ]; then
   META_PROBLEM="missing at $META"
+elif [ "$IS_REPO_BASELINE" = 0 ] && [ "$META" -ef "$(dirname "$DEFAULT_BASELINE")/baseline-meta.json" ]; then
+  # An overridden baseline sitting next to the repo's own picks up the repo's
+  # meta by default. That corpus list describes the other file.
+  META_PROBLEM="belongs to the repo baseline, not to $BASELINE"
 elif ! /usr/bin/python3 -c "
 import json, sys
 try:
@@ -91,11 +103,13 @@ if not all(isinstance(x, str) and x.strip() for x in c):
     sys.exit(\"'corpora' contains a non-string or empty entry\")
 if len(set(c)) != len(c):
     sys.exit(\"'corpora' contains duplicates\")
-" "$META" 2>"$TMP/meta_why"; then
+json.dump(c, sys.stdout)
+" "$META" >"$TMP/anchor.json" 2>"$TMP/meta_why"; then
   META_PROBLEM="$(cat "$TMP/meta_why")"
 fi
 if [ -n "$META_PROBLEM" ]; then
-  if [ "$BASELINE" = "$DEFAULT_BASELINE" ]; then
+  rm -f "$TMP/anchor.json"
+  if [ "$IS_REPO_BASELINE" = 1 ]; then
     echo "x gate error: baseline-meta $META_PROBLEM" >&2
     echo "  the completeness anchor and the model-artifact pin both live in that file;" >&2
     echo "  without it this run cannot show it compared the full corpus set (#134)" >&2
@@ -207,19 +221,20 @@ echo ""
 # compare implementation. set -e would kill the script on a failing pipeline
 # BEFORE any assignment ran; capture the status through if/else so the
 # FAILED_RUNS combination stays explicit.
-if /usr/bin/python3 - "$BASELINE" "$TMP/results" "$META" <<'PY' | /usr/bin/python3 "$COMPARE"
+if /usr/bin/python3 - "$BASELINE" "$TMP/results" "$TMP/anchor.json" "$META" <<'PY' | /usr/bin/python3 "$COMPARE"
 import json, os, sys
 
 baseline = json.load(open(sys.argv[1]))
 results_dir = sys.argv[2]
 # The expected corpus set travels from the PROVENANCE record, not from the
 # baseline itself — an anchor derived from the file it is meant to check would
-# shrink with it (#134 verify). A meta file without the key is not silently
-# tolerated: compare prints an explicit "completeness NOT verified" note.
-meta_path = sys.argv[3]
+# shrink with it (#134 verify). It is the snapshot the pre-flight validated; no
+# snapshot means the pre-flight already warned, and compare prints an explicit
+# "completeness NOT verified" note.
+anchor_path, meta_path = sys.argv[3], sys.argv[4]
 expected = None
-if os.path.exists(meta_path):
-    expected = json.load(open(meta_path)).get("corpora")
+if os.path.exists(anchor_path):
+    expected = json.load(open(anchor_path))
 measured = []
 for entry in baseline:
     path = os.path.join(results_dir, entry["corpus"] + ".json")

@@ -632,55 +632,115 @@ struct RegressionBaselineTests {
             "a satisfied anchor left no trace: \(r.output)")
     }
 
-    @Test func `the gate script actually wires the anchor into the payload it pipes`() async throws {
-        // The seam neither the compare-stage tests nor the file-coupling test
-        // reach. Those inject `expected_corpora` as a parameter and compare the
-        // two JSON files in Swift; NEITHER runs `regression-gate.sh`, and
-        // `ci.yml` deliberately does not run the gate either. So renaming one
-        // token in the assembler — `.get("corpora")` → `.get("corpora_SET")` —
-        // silently reverts the whole guard with a 100% green suite.
-        //
-        // This extracts the assembler heredoc from the real script and runs it,
-        // so a change to that block has to survive a test.
-        let root = Self.repoRoot
-        let gate = try String(
-            contentsOf: root.appendingPathComponent("scripts/regression-gate.sh"), encoding: .utf8)
-        let body = try #require(
-            gate.range(of: "import json, os, sys").flatMap { start in
-                gate.range(of: "\nPY\n", range: start.lowerBound..<gate.endIndex).map {
-                    String(gate[start.lowerBound..<$0.lowerBound])
-                }
-            }, "could not extract the assembler heredoc from regression-gate.sh")
+    // MARK: - the whole gate script, end to end
 
-        let results = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("idd134-wiring-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: results, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: results) }
+    private struct GateFixture {
+        let dir: URL
+        var baseline: URL { dir.appendingPathComponent("baseline.json") }
+        var meta: URL { dir.appendingPathComponent("meta.json") }
+    }
 
+    /// A baseline of two corpora, a corpora directory, and a `bestasr` stand-in
+    /// that prints a fixed error rate. Nothing here needs a model.
+    private func makeGateFixture(
+        errorRate: String = "0.10", meta: String?, baseline: String? = nil,
+        duringRun: String = ""
+    ) throws -> GateFixture {
+        let f = GateFixture(
+            dir: URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("idd134-gate-\(UUID().uuidString)"))
+        let corpora = f.dir.appendingPathComponent("corpora")
+        try FileManager.default.createDirectory(at: corpora, withIntermediateDirectories: true)
+        for name in ["c1", "c2"] {
+            for ext in ["wav", "srt"] {
+                try Data().write(to: corpora.appendingPathComponent("\(name).\(ext)"))
+            }
+        }
+        func row(_ c: String) -> String {
+            #"{"corpus":"\#(c)","language":"zh","model":"large-v3-turbo","metric":"cer","golden":0.10,"tolerance":0.02}"#
+        }
+        try (baseline ?? "[\(row("c1")),\(row("c2"))]")
+            .write(to: f.baseline, atomically: true, encoding: .utf8)
+        try meta?.write(to: f.meta, atomically: true, encoding: .utf8)
+        let bin = f.dir.appendingPathComponent("bestasr")
+        try """
+            #!/bin/bash
+            \(duringRun)
+            echo '{"results":[{"metric_kind":"cer","error_rate":\(errorRate)}]}'
+            """.write(to: bin, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.path)
+        return f
+    }
+
+    private func runGate(_ f: GateFixture) async throws -> (exit: Int32, output: String) {
+        var env = ProcessInfo.processInfo.environment
+        env["BESTASR_BIN"] = f.dir.appendingPathComponent("bestasr").path
+        env["BESTASR_CORPORA_DIR"] = f.dir.appendingPathComponent("corpora").path
+        env["BESTASR_BASELINE"] = f.baseline.path
+        env["BESTASR_BASELINE_META"] = f.meta.path
+        env["BESTASR_MODEL_CACHE_DIR"] = f.dir.path
         let (exit, stdout, stderr) = try await SubprocessRunner.run(
-            executable: "/usr/bin/python3",
-            arguments: [
-                "-c", body,
-                root.appendingPathComponent("benchmarks/baseline.json").path,
-                results.path,
-                root.appendingPathComponent("benchmarks/baseline-meta.json").path,
-            ],
-            timeout: 60, backend: "regression-gate assembler")
-        #expect(exit == 0, "the assembler failed: \(stderr)")
-        let data = Data(stdout.utf8)
+            executable: "/bin/bash",
+            arguments: [Self.repoRoot.appendingPathComponent("scripts/regression-gate.sh").path],
+            timeout: 60, backend: "regression-gate", environment: env)
+        return (exit, stdout + stderr)
+    }
 
-        let payload = try #require(
-            try JSONSerialization.jsonObject(with: data) as? [String: Any],
-            "assembler emitted no JSON object")
-        let anchor = try #require(
-            payload["expected_corpora"] as? [String],
-            "the gate did not put expected_corpora in the payload — the anchor is not wired")
-        let committed = try #require(
-            try JSONSerialization.jsonObject(
-                with: Data(
-                    contentsOf: root.appendingPathComponent("benchmarks/baseline.json")))
-                as? [[String: Any]])
-        #expect(Set(anchor) == Set(committed.compactMap { $0["corpus"] as? String }))
+    @Test func `the gate script hands the anchor to the comparison`() async throws {
+        // Runs the real script. Feeding the compare stage directly, or running
+        // the assembler alone with the right arguments, cannot see a dropped
+        // argument or a removed pipe.
+        let f = try makeGateFixture(meta: #"{"corpora":["c1","c2"]}"#)
+        defer { try? FileManager.default.removeItem(at: f.dir) }
+        let r = try await runGate(f)
+        #expect(r.exit == 0, "\(r.output)")
+        #expect(r.output.contains("completeness: 2 corpora pinned by \(f.meta.path.prefix(60))"), "\(r.output)")
+        #expect(r.output.contains("all 2 corpora within tolerance"))
+
+        let short = try makeGateFixture(meta: #"{"corpora":["c1","c2","c3"]}"#)
+        defer { try? FileManager.default.removeItem(at: short.dir) }
+        let s = try await runGate(short)
+        #expect(s.exit != 0, "a sweep missing c3 passed: \(s.output)")
+        #expect(s.output.contains("c3"))
+    }
+
+    @Test func `the gate script fails on a real regression`() async throws {
+        let f = try makeGateFixture(errorRate: "0.99", meta: #"{"corpora":["c1","c2"]}"#)
+        defer { try? FileManager.default.removeItem(at: f.dir) }
+        let r = try await runGate(f)
+        #expect(r.exit != 0)
+        #expect(r.output.contains("REGRESSION c1"))
+    }
+
+    @Test func `the anchor survives the meta file changing during the run`() async throws {
+        // The pre-flight validated a list; the comparison must use that list,
+        // not whatever the file says minutes later.
+        let f = try makeGateFixture(
+            meta: #"{"corpora":["c1","c2"]}"#, duringRun: #"rm -f "$BESTASR_BASELINE_META""#)
+        defer { try? FileManager.default.removeItem(at: f.dir) }
+        let r = try await runGate(f)
+        #expect(!FileManager.default.fileExists(atPath: f.meta.path), "the stand-in did not run")
+        #expect(r.exit == 0, "\(r.output)")
+        #expect(r.output.contains("completeness: 2 corpora"), "the anchor was lost: \(r.output)")
+    }
+
+    @Test func `an unusable anchor on an overridden baseline warns and stays a warning`() async throws {
+        let f = try makeGateFixture(meta: #"{"corpora":5}"#)
+        defer { try? FileManager.default.removeItem(at: f.dir) }
+        let r = try await runGate(f)
+        #expect(r.output.contains("completeness NOT anchored"))
+        #expect(r.output.contains("NOT verified"))
+        #expect(r.exit == 0, "warned about, then refused: \(r.output)")
+    }
+
+    @Test func `the gate script refuses a repeated key in the baseline file`() async throws {
+        let f = try makeGateFixture(
+            meta: #"{"corpora":["c1"]}"#,
+            baseline: #"[{"corpus":"c1","language":"zh","model":"large-v3-turbo","metric":"cer","golden":0.4,"golden":0.10,"tolerance":0.02}]"#)
+        defer { try? FileManager.default.removeItem(at: f.dir) }
+        let r = try await runGate(f)
+        #expect(r.exit != 0, "\(r.output)")
+        #expect(r.output.contains("duplicate key 'golden'"), "\(r.output)")
     }
 
     /// Run `regression-gate.sh`'s meta pre-flight in isolation against a given
@@ -733,7 +793,7 @@ struct RegressionBaselineTests {
         defer { try? FileManager.default.removeItem(at: tmp) }
 
         let metaURL = Self.repoRoot.appendingPathComponent("benchmarks/baseline-meta.json")
-        var meta = try #require(
+        let meta = try #require(
             try JSONSerialization.jsonObject(with: Data(contentsOf: metaURL)) as? [String: Any])
 
         // Sanity: the committed pair must pass, or the cases below prove nothing.
@@ -763,6 +823,24 @@ struct RegressionBaselineTests {
             #expect(r.output.contains("gate error"), "\(name): \(r.output)")
         }
 
+        // Another spelling of the path is still the repo's own baseline.
+        let link = tmp.appendingPathComponent("link.json")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: real)
+        for alias in [
+            Self.repoRoot.appendingPathComponent("scripts/../benchmarks/baseline.json").path,
+            link.path,
+        ] {
+            let r = try await runMetaPreflight(
+                baseline: alias, meta: tmp.appendingPathComponent("does-not-exist.json").path)
+            #expect(r.exit != 0, "the repo baseline was not recognised as \(alias): \(r.output)")
+        }
+
+        // The repo's meta describes the repo's baseline, not a file next to it.
+        let borrowed = try await runMetaPreflight(
+            baseline: tmp.appendingPathComponent("custom.json").path, meta: metaURL.path)
+        #expect(borrowed.exit == 0)
+        #expect(borrowed.output.contains("belongs to the repo baseline"), "\(borrowed.output)")
+
         // An overridden baseline is a deliberate act by a caller supplying their
         // own inputs — warn, do not refuse, or ordinary local triage breaks.
         let overridden = try await runMetaPreflight(
@@ -770,7 +848,6 @@ struct RegressionBaselineTests {
             meta: tmp.appendingPathComponent("does-not-exist.json").path)
         #expect(overridden.exit == 0)
         #expect(overridden.output.contains("warning"))
-        _ = meta
     }
 
     @Test func `an absent anchor is tolerated by the filter and refused by the gate`() throws {

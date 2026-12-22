@@ -333,7 +333,8 @@ All notable changes to bestASR are documented here. The format follows
     value, so `{"golden": 0.9, "golden": 0.01}` silently became 0.01 — a decoy
     in the one file whose purpose is to be auditable by reading it. The existing
     duplicate-*corpus* check does not see this: that compares entries, this is
-    one key repeated inside a single entry.
+    one key repeated inside a single entry. The check runs in the work-list
+    stage, the first reader of the raw file, as well as in the compare stage.
   - **A boolean laundered into a measurement.** `bool` subclasses `int`, so
     `float(true)` is 1.0 and a bare `true` passed every bound as an ordinary
     number.
@@ -406,17 +407,21 @@ All notable changes to bestASR are documented here. The format follows
     significant digits so a rejected value cannot print as *equal* to the
     threshold it exceeded.
 
-  Every guard is non-vacuous, measured by deleting each independently and
-  counting failed assertions: effective-threshold bound **9**, completeness
-  anchor **7**, boolean guard **6**, `isfinite` **5**, `TOLERANCE_MAX` **3**,
-  `OverflowError` **3**, `ERROR_RATE_MAX` **2**, echo cap **2**, and the gate's
-  own anchor wiring **1** — a one-token typo in that shell heredoc used to
-  revert the whole completeness guard with a green suite.
+  A fourth round found that the gate and its own pre-flight could disagree:
 
-  Those numbers come from **`scripts/mutation-check.sh`**, which is committed
-  alongside them. A count a reader cannot re-run is the same defect as a
-  threshold a reader cannot see, one level out; the script deletes each guard,
-  re-runs the suite, restores the tree, and fails if anything scores zero.
+  - **What is validated is what is compared.** The pre-flight checked the corpus
+    list and the comparison read the file again minutes later, so a file that
+    changed in between lost the anchor. The validated list is now a snapshot.
+  - **The repo's baseline is recognised by file identity**, so a relative path
+    or a symlink to it no longer gets the lenient treatment of an override.
+  - **An override's unusable anchor is only a warning.** It used to be warned
+    about and then refused. The repo's own `baseline-meta.json` is no longer
+    applied to an overridden baseline that happens to sit next to it.
+
+  Every guard was measured by deleting it on its own and counting the failed
+  assertions; none scored zero. **`scripts/mutation-check.sh`** repeats that
+  measurement: it works in a temporary git worktree, requires the unmodified
+  tree to pass first, and fails if a guard scores zero.
 
   Passing lines now render **the tolerance they were judged against**. Auditing
   a pass is the whole purpose of this log, and the one number that could expose
