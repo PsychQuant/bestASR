@@ -19,7 +19,7 @@ VERSION="${1:?usage: scripts/release-mcp.sh <version>  (e.g. 0.11.0)}"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "x version must be semver X.Y.Z, got: $VERSION" >&2; exit 1; }
 TAG="v$VERSION"
 
-REPO="PsychQuant/bestASR"
+REPO="bestLocalAI/bestASR"
 DEVELOPER_ID="${DEVELOPER_ID:-F2523DCF6D02BE99B67C7D27F633119292DA4934}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-che-mcps-notary}"
 

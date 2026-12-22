@@ -5,6 +5,11 @@ All notable changes to bestASR are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-22
+
+The repository moved to `bestLocalAI/bestASR`; old links redirect. 0.15.0 and
+0.16.0 never got headings of their own, so this section also holds their changes.
+
 ### Changed
 
 - **BREAKING — `Engine` now declares its prompt capability (#164)**: the protocol

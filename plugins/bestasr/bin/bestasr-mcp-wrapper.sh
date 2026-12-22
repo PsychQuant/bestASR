@@ -22,7 +22,7 @@
 
 set -u
 
-REPO="PsychQuant/bestASR"
+REPO="bestLocalAI/bestASR"
 BINARY_NAME="bestasr-mcp"
 
 # What we accept, and it has to be all four things at once: our program, our

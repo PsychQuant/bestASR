@@ -7,7 +7,7 @@ description: 協助使用者把本機 benchmark 量測與校對好的 corpus 上
 
 把本機的量測數字與（已授權的）corpus 對，經使用者確認後貢獻到：
 
-- **量測** → GitHub [`PsychQuant/bestASR-bench`](https://github.com/PsychQuant/bestASR-bench) `measurements/` PR
+- **量測** → GitHub [`bestLocalAI/bestASR-bench`](https://github.com/bestLocalAI/bestASR-bench) `measurements/` PR
 - **corpus** → HF dataset `bestasr-corpus`（audio+reference）+ bench repo `corpus/manifest.jsonl` PR
 
 ## 鐵律（違反任一 = skill 無效）
