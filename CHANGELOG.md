@@ -196,8 +196,8 @@ All notable changes to bestASR are documented here. The format follows
   What this does and does not establish, stated narrowly because two earlier
   attempts at this paragraph overstated it in opposite directions.
 
-  The transcripts are byte-identical — SHA-256 `02af260c…`, in SRT as well as
-  txt, compared byte for byte rather than by equal WER. Each pin was run twice
+  The transcripts are byte-identical in SRT (SHA-256 `02af260c…`) and in txt
+  (`d69786c7…`), compared byte for byte rather than by equal WER. Each pin was run twice
   and the same-pin runs match, which bounds decoder variability rather than
   excluding it: no run-to-run difference was observed in four runs.
 
@@ -259,9 +259,10 @@ All notable changes to bestASR are documented here. The format follows
 
   **The sweep on each side of the upgrade, which issue #122 asked for**, was run
   on 2026-12-22 with `scripts/release-sweep.sh --backends
-  fluid-parakeet,fluid-sensevoice`: one release build of `main` before this
-  change (0.15.4) and one of this change (0.15.5), same machine, same toolchain
-  (Apple Swift 6.4.4), the 12 canonical corpora. Each side wrote to its own empty
+  fluid-parakeet,fluid-sensevoice`: a release build of `main` at `83297fc`
+  (0.15.4) and one of this change's branch (0.15.5), same machine, same toolchain
+  (Apple Swift 6.4.4), the 12 canonical corpora. The branch was cut four commits
+  before `83297fc`, so the builds also differ by those (#163, #164, #165, #178). Each side wrote to its own empty
   store, so the two conditions never share a ranking. All 12 corpora were
   measured on both sides, and the **24 error rates are exactly equal** pair by
   pair. The speeds are not reported: other work ran on the machine at the time.
