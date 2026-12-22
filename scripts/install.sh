@@ -37,13 +37,13 @@ if command -v swift >/dev/null && [[ "$(command -v swift)" == *".swiftly"* ]]; t
 fi
 
 echo "== building release binary (first build takes a few minutes) =="
-# Bare build compiles every target — ride-alongs included: the bestasr-gui
-# SwiftUI app (#87) and bestasr-diagnostics-probe (#136, a dozen-line test
-# fixture, deliberately not a product). Only bestasr/bestasr-mcp are installed
-# below, and the release scripts build per-product, so neither rides along there.
+# The two products installed below, not a bare build: that would also compile
+# the bestasr-gui app (#87) and the bestasr-diagnostics-probe test fixture (#136).
 # ${arr[@]+...}: /bin/bash 3.2 aborts on expanding an EMPTY array under set -u
 # (verify #87 HIGH), which would kill exactly the non-swiftly default path.
-${BUILD_ENV[@]+"${BUILD_ENV[@]}"} swift build -c release
+for product in bestasr bestasr-mcp; do
+  ${BUILD_ENV[@]+"${BUILD_ENV[@]}"} swift build -c release --product "$product"
+done
 
 PREFIX="${PREFIX:-$HOME/bin}"
 mkdir -p "$PREFIX"

@@ -583,6 +583,7 @@ struct RouterWarningVisibilityTests {
         )
     }
 
+    // spectra-scenario: cli / the unverified-model notice is in both arrays / a forced backend falls back to an unverified model
     @Test func `the unverified-model notice is a warning, and its reason entry stays`() throws {
         // Issue #136 names this notice among the warnings that "were written to
         // be seen. None is, by default." It has to be in `warnings` for the
@@ -687,22 +688,6 @@ struct RouterWarningVisibilityTests {
         #expect(text.isEmpty, "a clean run wrote: \(text)")
     }
 
-    /// The no-SIGPIPE setting belongs to the open file, not to this process, so
-    /// whoever else holds it would inherit the change: a shell group's shared
-    /// `2>` pipe, for one.
-    @Test(arguments: [Int32(0), 1])
-    func `emit leaves the stream's SIGPIPE setting as it found it`(before: Int32) throws {
-        let pipe = Pipe()
-        let fd = dup(pipe.fileHandleForWriting.fileDescriptor)
-        let stream = try #require(fdopen(fd, "w"))
-        defer { fclose(stream) }
-        try #require(fcntl(fd, F_SETNOSIGPIPE, before) != -1)
-        let outcome = TranscribeOutcome(
-            outputPath: "/tmp/x.txt", format: "txt", explanation: "", warnings: ["x"])
-        TranscribeDiagnostics.emit(for: outcome, explain: false, to: stream)
-        #expect(fcntl(fd, F_GETNOSIGPIPE) == before)
-    }
-
     @Test func `an unwritable stream does not raise, unlike the old FileHandle API`() throws {
         // `FileHandle.write(_:)` raises an uncatchable ObjC exception on write
         // failure, so a closed fd 2 (`2>&-`) turned a completed transcription
@@ -713,11 +698,8 @@ struct RouterWarningVisibilityTests {
         // plugins/bestasr/skills/ that gate on `$?`.
         //
         // A read-only stream reproduces the EBADF-class failure without
-        // touching the process's own descriptors. Scoped deliberately: this
-        // covers the uncatchable-exception class, NOT SIGPIPE — that is a
-        // signal from the underlying write and no choice of stdio API
-        // suppresses it, so an early-exiting reader can still take the process
-        // down. The test name used to claim the wider property.
+        // touching the process's own descriptors. SIGPIPE is a separate case,
+        // covered by running the command with a stderr nobody reads.
         let path = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("idd136-ro-\(UUID().uuidString)").path
         FileManager.default.createFile(atPath: path, contents: Data())
@@ -845,10 +827,12 @@ struct TranscribeDiagnosticsDefaultStreamTests {
 struct TranscribeCommandWiringTests {
 
     /// Where the command's two streams go.
-    private enum Stdio {
+    fileprivate enum Stdio {
         case pipes
-        /// Stderr is a pipe whose reader has already gone.
-        case deadStderr
+        /// The named stream is a pipe whose reader has already gone.
+        case deadStdout, deadStderr
+        /// No stderr at all, the shell's `2>&-`.
+        case closedStderr
         /// Both descriptors share one open file, the shell's `>f 2>&1`.
         /// Its content is returned as `out`.
         case oneFile
@@ -874,9 +858,10 @@ struct TranscribeCommandWiringTests {
         switch stdio {
         case .pipes: (setup, redirect) = ("", "")
         // A FIFO opened for writing whose only reader is then closed.
-        case .deadStderr:
+        case .deadStdout, .deadStderr:
             setup = "mkfifo dead && exec 3<>dead && exec 4>dead && exec 3<&-"
-            redirect = "2>&4 4>&-"
+            redirect = (stdio == .deadStdout ? "1" : "2") + ">&4 4>&-"
+        case .closedStderr: (setup, redirect) = ("", "2>&-")
         case .oneFile: (setup, redirect) = ("", ">merged.log 2>&1")
         }
         let run = try await runDiagnosticsProbe(
@@ -957,6 +942,33 @@ struct TranscribeCommandWiringTests {
 
     /// The default path never wrote to stderr before #136, so a caller whose
     /// stderr reader has gone away must still see a finished run succeed.
+    /// The success line can still end the run with SIGPIPE, as for any command
+    /// in a pipeline, but only once the diagnostics are out. The status also
+    /// shows that `ConsoleLine` put the SIGPIPE setting back.
+    // spectra-scenario: cli / a stdout nobody reads does not lose the diagnostics / the reader of stdout has gone
+    @Test(arguments: [[], ["--explain"]])
+    func `a stdout nobody reads does not lose the diagnostics`(extra: [String]) async throws {
+        let args = ["--backend", "fluid-parakeet"] + extra
+        let read = try await runTranscribe(args)
+        defer { try? FileManager.default.removeItem(at: read.dir) }
+        let unread = try await runTranscribe(args, stdio: .deadStdout)
+        defer { try? FileManager.default.removeItem(at: unread.dir) }
+
+        #expect(!read.err.isEmpty)
+        #expect(unread.err == read.err)
+        #expect(unread.status == SIGPIPE)
+    }
+
+    // spectra-scenario: cli / a failed run keeps its exit status / stderr cannot be written and the engine fails
+    @Test(arguments: [Stdio.deadStderr, .closedStderr])
+    fileprivate func `a failed run keeps its exit status when stderr cannot be written`(
+        stdio: Stdio
+    ) async throws {
+        let io = try await runTranscribe([], engineError: "boom", stdio: stdio)
+        defer { try? FileManager.default.removeItem(at: io.dir) }
+        #expect(io.status == 1)
+    }
+
     // spectra-scenario: cli / a stderr nobody reads does not fail the run / the reader has gone
     @Test(arguments: [[], ["--explain"]])
     func `a stderr nobody reads does not fail a finished run`(extra: [String]) async throws {
@@ -967,13 +979,7 @@ struct TranscribeCommandWiringTests {
     }
 
     /// `--explain` output is unchanged, order included (#136's second
-    /// acceptance line). The success line has always gone through stdio's own
-    /// buffer, so with both streams in one file it arrives last; flushing it
-    /// early moves it to the top.
-    ///
-    /// The same property is what lets the diagnostics out when nobody reads
-    /// stdout: SIGPIPE then comes at exit. That case has no test of its own,
-    /// because flushing early lost them in only about 1 run in 100.
+    /// acceptance line): redirected, the success line has always come last.
     // spectra-scenario: cli / redirected output keeps its order / both streams in one file
     @Test(arguments: [[], ["--explain"]])
     func `with both streams in one file the success line stays last`(extra: [String]) async throws {
@@ -1082,24 +1088,36 @@ struct TranscribeReportTests {
         #expect(!io.out.contains("warning:"), "a warning leaked onto stdout")
     }
 
-    @Test func `the success line comes first when both share a stream`() throws {
-        // One `FILE*` for both, so the order in the file is the order of the
-        // calls: what a terminal shows. (Two streams into one redirected file
-        // is a different case, covered by running the command.)
-        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("idd136-ord-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    // spectra-scenario: cli / a terminal shows the success line first / one warning on a terminal
+    @Test func `on a terminal the success line comes first`() throws {
+        var primary: Int32 = 0, secondary: Int32 = 0
+        try #require(openpty(&primary, &secondary, nil, nil, nil) == 0)
+        let terminal = try #require(fdopen(secondary, "w"))
+        let outcome = TranscribeOutcome(
+            outputPath: "/tmp/x.srt", format: "srt", explanation: "", warnings: ["substituted"])
+        TranscribeDiagnostics.report(outcome, explain: false, out: terminal, err: terminal)
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        let count = read(primary, &buffer, buffer.count)
+        fclose(terminal)
+        close(primary)
+        let shown = String(decoding: buffer.prefix(max(count, 0)), as: UTF8.self)
+        #expect(
+            shown == "Wrote srt transcript to /tmp/x.srt\r\nwarning: substituted\r\n",
+            "\(shown.debugDescription)")
+    }
+
+    @Test func `anywhere else the success line comes last, whatever the buffering`() throws {
+        let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let path = dir.appendingPathComponent("merged").path
         let merged = try #require(fopen(path, "w"))
+        setvbuf(merged, nil, _IONBF, 0)
         let outcome = TranscribeOutcome(
             outputPath: "/tmp/x.srt", format: "srt", explanation: "", warnings: ["substituted"])
         TranscribeDiagnostics.report(outcome, explain: false, out: merged, err: merged)
         fclose(merged)
         let text = try String(contentsOfFile: path, encoding: .utf8)
-        let w = try #require(text.range(of: "warning: substituted"))
-        let s = try #require(text.range(of: "Wrote srt transcript"))
-        #expect(s.lowerBound < w.lowerBound, "the warning came first: \(text)")
+        #expect(text == "warning: substituted\nWrote srt transcript to /tmp/x.srt\n")
     }
 
     @Test func `an embedded NUL neither truncates a warning nor glues the next one to it`() throws {
@@ -1166,9 +1184,7 @@ struct ConsoleLineTests {
 
     @Test func `writing to an unwritable stream does not raise`() throws {
         // The property `FileHandle.write(_:)` lacks. It asserts nothing because
-        // the failure mode is a trap: if this returns, it held. (SIGPIPE is a
-        // different signal on a different path and is NOT covered — see
-        // `ConsoleLine`'s documentation.)
+        // the failure mode is a trap: if this returns, it held.
         let path = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("idd136-ro-\(UUID().uuidString)").path
         FileManager.default.createFile(atPath: path, contents: Data())
@@ -1182,12 +1198,10 @@ struct ConsoleLineTests {
         #expect(try captured { ConsoleLine.write("", to: $0) }.isEmpty)
     }
 
-    /// That it flushes, which `emit` relies on.
-    ///
-    /// `emit` restores the stream's SIGPIPE setting after its last write, which
-    /// is only safe because nothing is still buffered by then. Every other test
-    /// reads after `fclose`; this one reads a fully-buffered stream while it is
-    /// still open, so only a real flush satisfies it.
+    /// That it flushes, which the SIGPIPE handling relies on: the previous
+    /// setting is back once `write` returns, so nothing may still be buffered.
+    /// Every other test reads after `fclose`; this one reads a fully-buffered
+    /// stream while it is still open, so only a real flush satisfies it.
     @Test func `write flushes, so the line is on disk before the stream closes`() throws {
         let path = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("idd136-flush-\(UUID().uuidString)").path

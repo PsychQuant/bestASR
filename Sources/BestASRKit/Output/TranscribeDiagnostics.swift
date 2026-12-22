@@ -64,39 +64,34 @@ public enum TranscribeDiagnostics {
         for outcome: TranscribeOutcome, explain: Bool,
         to stream: UnsafeMutablePointer<FILE> = destination
     ) {
-        let lines = lines(for: outcome, explain: explain)
-        guard !lines.isEmpty else { return }
-        // The transcript is already on disk when this runs. If whatever read
-        // the diagnostics has gone away, the write must fail, not end the
-        // process with SIGPIPE and turn a finished run into exit 141.
-        //
-        // The setting belongs to the open file, which other processes may
-        // share (a shell group's common `2>` pipe), so it is put back.
-        // `ConsoleLine` flushes, so nothing is left to write by then.
-        let fd = fileno(stream)
-        let previous = fcntl(fd, F_GETNOSIGPIPE)
-        _ = fcntl(fd, F_SETNOSIGPIPE, 1)
-        defer { if previous == 0 { _ = fcntl(fd, F_SETNOSIGPIPE, 0) } }
-        for line in lines {
+        for line in lines(for: outcome, explain: explain) {
             ConsoleLine.write(line + "\n", to: stream)
         }
     }
 
-    /// Everything a completed `transcribe` run reports: the success line, then
+    /// Everything a completed `transcribe` run reports: the success line and
     /// the diagnostics.
     ///
-    /// The success line is deliberately *not* flushed. It goes through stdio's
-    /// own buffer, as the `print` it replaces did, and that is what keeps
-    /// `--explain` output unchanged: on a terminal the line appears first; when
-    /// stdout is a file or a pipe it is written as the process exits, after the
-    /// diagnostics. It also means that a stdout whose reader has gone raises
-    /// SIGPIPE only then, when the diagnostics are already out.
+    /// The success line comes first on a terminal and last everywhere else.
+    /// That is the order `--explain` has always had: `print` buffered the line
+    /// until exit whenever stdout was not a terminal. Written out here so that
+    /// it does not depend on buffering, and so that a stdout whose reader has
+    /// gone cannot end the process before the diagnostics are out.
     public static func report(
         _ outcome: TranscribeOutcome, explain: Bool,
         out: UnsafeMutablePointer<FILE> = stdout,
         err: UnsafeMutablePointer<FILE> = destination
     ) {
-        fputs("Wrote \(outcome.format) transcript to \(outcome.outputPath)\n", out)
-        emit(for: outcome, explain: explain, to: err)
+        // Not through `ConsoleLine`: a stdout nobody reads still ends the run
+        // with SIGPIPE, as for any command in a pipeline.
+        let success = "Wrote \(outcome.format) transcript to \(outcome.outputPath)\n"
+        if isatty(fileno(out)) != 0 {
+            fputs(success, out)
+            fflush(out)
+            emit(for: outcome, explain: explain, to: err)
+        } else {
+            emit(for: outcome, explain: explain, to: err)
+            fputs(success, out)
+        }
     }
 }

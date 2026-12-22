@@ -33,14 +33,15 @@ All notable changes to bestASR are documented here. The format follows
     it; `warnings` gains one entry.
   - **The quality-floor bypass notice stays in `reason` only**, as
     `openspec/specs/asr-routing/spec.md` requires.
-  - **A stderr that is closed, or whose reader has gone, no longer ends a
-    finished run.** `FileHandle.write(_:)` raises an uncatchable exception when
-    the write fails, so `2>&-` ended a successful run with SIGABRT (exit 134).
-    Router diagnostics and the CLI's typed failures now go through
-    `ConsoleLine` (`fwrite` plus a flush), which also keeps text after an
-    embedded NUL. Limits: the warnings are then lost and the run exits 0; the
-    CLI's `error:` channel can still raise SIGPIPE; short writes are not
-    retried.
+  - **A stderr that is closed, or whose reader has gone, no longer changes how
+    a run ends.** `FileHandle.write(_:)` raises an uncatchable exception when
+    the write fails, so `2>&-` ended a successful run with SIGABRT (exit 134),
+    and a failed one lost its exit status. Router diagnostics and the CLI's
+    `error:` lines now go through `ConsoleLine`, which ignores the failed
+    write, and also keeps text after an embedded NUL. Limits: the lines
+    themselves are then lost; short writes are not retried.
+  - `scripts/install.sh` builds the two products it installs instead of every
+    target.
   - **Tests run the command.** `bestasr-diagnostics-probe` executes the real
     `transcribe` command body in a subprocess with a stub engine, and the tests
     read both descriptors. The root command's own dispatch is not covered by it.

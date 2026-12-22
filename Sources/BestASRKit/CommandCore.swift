@@ -79,7 +79,8 @@ public struct CommandCore: Sendable {
     /// task that sets it, so parallel tests cannot see each other's injection
     /// and nothing has to be restored. Production never sets it, so `live()`
     /// keeps its exact previous behaviour — this is the only line that reads it.
-    @TaskLocal public static var injected: CommandCore?
+    /// `package`, so a client of the library cannot see it.
+    @TaskLocal package static var injected: CommandCore?
 
     /// The production wiring: real engines, real detection, real store.
     public static func live() -> CommandCore {
