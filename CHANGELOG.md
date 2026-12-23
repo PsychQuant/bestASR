@@ -5,6 +5,62 @@ All notable changes to bestASR are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Router warnings never reached the user without `--explain` (#136)**: every
+  warning the router produced was folded into the `explanation` prose block,
+  which `bestasr transcribe` printed **only** under `--explain`. A run that
+  silently substituted a different backend said nothing but
+  `Wrote txt transcript to …/cv-zhtw-2.txt`. Warnings now also print to stderr
+  on the **default** path:
+
+  ```
+  Wrote txt transcript to /tmp/pk.txt
+  warning: backend 'fluid-parakeet' model '0.6b-v3' does not list support for language 'zh' — output quality is not established
+  ```
+
+  This covers the substitution notice (the #121 case), the undeclared-language
+  warning (#105), the cold-start memory-downgrade warnings, the
+  unverified-model notice (#50) and the context-without-prompt-support warning
+  (#164).
+
+  - **`--explain` output is unchanged**, redirected or not, and does not repeat
+    the warnings outside the explanation block. One exception: with an
+    unbuffered stdout (`NSUnbufferedIO=YES`) that is not a terminal, the
+    `Wrote …` line used to come first and now comes last, as with a buffered one.
+  - **The unverified-model notice (#50) is now in both `reason` and `warnings`**
+    of a recommendation. It used to be in `reason` only, so the default path
+    could not see it. The `reason` entry stays, so a client of the `recommend`
+    JSON (also returned by the MCP tool) that reads only `reason` keeps finding
+    it; `warnings` gains one entry. The library's `Router.recommend` returns
+    the same two arrays.
+  - **The quality-floor bypass notice stays in `reason` only**, as
+    `openspec/specs/asr-routing/spec.md` requires.
+  - **A stderr that cannot be written no longer changes the exit status** when
+    these diagnostics or a command's `error:` line go to it: closed, opened
+    read-only, or a pipe whose reader has gone. `FileHandle.write(_:)` raises an
+    uncatchable exception when the write fails, so `2>&-` ended a successful
+    run, and every command that reported a failure, with SIGABRT (exit 134).
+    Those lines now go through `ConsoleLine`, which ignores the failed write and
+    also keeps text after an embedded NUL. The process ignores SIGPIPE while it
+    writes them. Limits: the lines are then lost, short writes are not retried
+    (#150), a full pipe whose reader does not read makes the run wait, and a few
+    other messages still abort (#157).
+  - `scripts/install.sh` builds the three executable products by name, so it
+    does not also compile the test fixture below.
+  - **Tests run the command.** `bestasr-diagnostics-probe` executes the real
+    `transcribe` command body in a subprocess with a stub engine, and the tests
+    read both descriptors. The root command's own dispatch is not covered by it.
+
+  `openspec/specs/cli/spec.md` now specifies these diagnostics, and lists every
+  key of the `recommend` payload: `warnings`, `profile` and `language` had never
+  been specified, and `measured` is absent rather than `null` without benchmark
+  data.
+
+  Not covered: a run whose *substituted* engine then fails does not print the
+  substitution warning (#148). `diagnose` and `recommend` were already
+  unaffected, and `benchmark` does not call the router.
+
 ## [0.17.0] - 2026-12-22
 
 The repository moved to `bestLocalAI/bestASR`; old links redirect. 0.15.0 and

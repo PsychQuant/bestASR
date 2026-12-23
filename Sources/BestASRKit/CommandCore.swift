@@ -5,11 +5,23 @@ public struct TranscribeOutcome: Sendable {
     public let outputPath: String
     public let format: String
     public let explanation: String
+    /// Router warnings, carried SEPARATELY from `explanation` (#136).
+    ///
+    /// They used to exist only folded into that prose block, which the CLI
+    /// prints solely under `--explain` — so a user who asked for one backend
+    /// and silently received another's output saw nothing but "Wrote txt
+    /// transcript to …". `reason` is explanatory detail and can stay behind the
+    /// flag; a warning is what the reader needs in order to trust the file that
+    /// was just written, and cannot.
+    public let warnings: [String]
 
-    public init(outputPath: String, format: String, explanation: String) {
+    public init(
+        outputPath: String, format: String, explanation: String, warnings: [String] = []
+    ) {
         self.outputPath = outputPath
         self.format = format
         self.explanation = explanation
+        self.warnings = warnings
     }
 }
 
@@ -51,9 +63,29 @@ public struct CommandCore: Sendable {
         self.languageDetector = languageDetector
     }
 
+    /// Test seam for `live()` (#136).
+    ///
+    /// The `transcribe` command's own wiring — that it reports at all, on the
+    /// default path, to the right descriptor — was asserted for four rounds by
+    /// reading `BestASRCommand.swift` as text, because `live()` hard-wires six
+    /// engines plus the external registry and `NSHomeDirectory()` ignores
+    /// `$HOME` on Darwin, so there was no way to run the command under test.
+    /// Each round the text pin was shown through on an axis it had not been
+    /// told about: guard spelling, then stream labels, then the payload
+    /// argument, then whether `--explain` still existed. An executed test needs
+    /// to be told none of them.
+    ///
+    /// `@TaskLocal` rather than a settable global: the binding is scoped to the
+    /// task that sets it, so parallel tests cannot see each other's injection
+    /// and nothing has to be restored. Production never sets it, so `live()`
+    /// keeps its exact previous behaviour — this is the only line that reads it.
+    /// `package`, so a client of the library cannot see it.
+    @TaskLocal package static var injected: CommandCore?
+
     /// The production wiring: real engines, real detection, real store.
     public static func live() -> CommandCore {
-        {
+        if let injected { return injected }
+        return {
         // Registered external adapters (#51, spec external-engine-protocol)
         // join the pool next to the bundled engines; with no registry config
         // this is exactly the bundled set.
@@ -263,8 +295,7 @@ public struct CommandCore: Sendable {
                 "  Data source:  \(rec.dataSource.rawValue)",
                 "Reason:",
             ]
-            lines += rec.reason.map { "  - \($0)" }
-            lines += rec.warnings.map { "  ! \($0)" }
+            lines += Self.explanationLines(for: rec)
         } catch let error as BestASRError {
             // diagnose still reports the environment when no backend is usable.
             lines.append("  \(error.errorDescription ?? "unavailable")")
@@ -563,8 +594,7 @@ public struct CommandCore: Sendable {
             "Selected \(rec.backend.rawValue) \(rec.model) (\(rec.quantization)) "
                 + "[\(rec.dataSource.rawValue)] because:"
         ]
-        explanation += rec.reason.map { "  - \($0)" }
-        explanation += rec.warnings.map { "  ! \($0)" }
+        explanation += Self.explanationLines(for: rec)
         if let context {
             explanation += Self.contextExplanation(context)
         }
@@ -574,8 +604,21 @@ public struct CommandCore: Sendable {
         return TranscribeOutcome(
             outputPath: destination,
             format: format.rawValue,
-            explanation: explanation.joined(separator: "\n")
+            explanation: explanation.joined(separator: "\n"),
+            warnings: rec.warnings
         )
+    }
+
+    /// The reasons and warnings of the `--explain` block.
+    ///
+    /// A warning that is also present among the reasons (the #50 notice) is
+    /// printed once, in its original place and form: `--explain` output is
+    /// unchanged by #136.
+    static func explanationLines(for rec: ASRRecommendation) -> [String] {
+        rec.reason.map { "  - \($0)" }
+            + rec.warnings
+            .filter { !rec.reason.contains(Router.warningReasonPrefix + $0) }
+            .map { "  ! \($0)" }
     }
 
     static func derivedOutputPath(audioPath: String, format: OutputFormat) -> String {

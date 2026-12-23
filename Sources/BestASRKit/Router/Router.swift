@@ -6,6 +6,9 @@ public enum Router {
     static let installGuidance =
         "install whisperkit models on demand (bundled) and whisper.cpp with: brew install whisper-cpp"
 
+    /// Marks a reason that is also surfaced as a warning (#136).
+    static let warningReasonPrefix = "warning: "
+
     public static func recommend(
         host: SystemInfo,
         profile: RouterProfile,
@@ -207,9 +210,21 @@ public enum Router {
                     + "using its catalog model '\(catalogFallback)'")
             if let row = ModelGrid.rows(backend: backend.rawValue, priorityCeiling: nil)
                 .first(where: { $0.size == catalogFallback }), !row.verified {
-                reasons.append(
-                    "warning: '\(catalogFallback)' on \(backend.rawValue) is unverified "
-                        + "on this machine — quality is not established (#50)")
+                // In BOTH arrays, deliberately (#136). `warnings` is what the
+                // default path prints, and issue #136 names this notice among the
+                // ones a user must see without asking. The `reason` entry stays
+                // exactly as it was, because two readers already depend on it:
+                // `--explain`, which that issue requires to stay unchanged, and
+                // clients of the `recommend` JSON that read only `reason`.
+                // `CommandCore.explanationLines(for:)` skips a warning whose
+                // reason entry is already printed, so it is never shown twice.
+                //
+                // The warnings copy has no inline prefix because the CLI adds one.
+                let notice =
+                    "'\(catalogFallback)' on \(backend.rawValue) is unverified "
+                    + "on this machine — quality is not established (#50)"
+                reasons.append(warningReasonPrefix + notice)
+                warnings.append(notice)
             }
             model = catalogFallback
         }
