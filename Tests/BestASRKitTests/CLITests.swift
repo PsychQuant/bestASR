@@ -823,6 +823,10 @@ struct TranscribeDiagnosticsDefaultStreamTests {
 /// `swift test`, 0 in 6 under `--no-parallel` at four times the wall clock.
 /// CI and `scripts/release.sh` both run bare `swift test`, so `--no-parallel`
 /// is not a property that survives.
+///
+/// Serialized like the other suites that spawn processes, so that these do not
+/// compete for a 3-core CI runner with tests elsewhere that watch a clock.
+@Suite(.serialized)
 struct TranscribeCommandWiringTests {
 
     /// Where the command's two streams go.
