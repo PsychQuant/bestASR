@@ -51,7 +51,7 @@ public func runMapped(_ body: () async throws -> Void) async throws {
     // `ConsoleLine`, not `fputs`: an external adapter's stderr goes verbatim
     // into `TranscriptionError.message` (#51), so this line can carry a NUL.
     func fail(_ message: String, status: Int32) -> ExitCode {
-        ignoringSIGPIPE { ConsoleLine.write("error: \(message)\n", to: stderr) }
+        ConsoleLine.write("error: \(message)\n", to: stderr, protecting: ignoringSIGPIPE)
         return ExitCode(status)
     }
     do {

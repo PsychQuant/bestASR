@@ -62,10 +62,11 @@ public enum TranscribeDiagnostics {
     /// happened is the same defect this issue is named after, one layer out.
     public static func emit(
         for outcome: TranscribeOutcome, explain: Bool,
-        to stream: UnsafeMutablePointer<FILE> = destination
+        to stream: UnsafeMutablePointer<FILE> = destination,
+        protecting: (() -> Void) -> Void = { $0() }
     ) {
         for line in lines(for: outcome, explain: explain) {
-            ConsoleLine.write(line + "\n", to: stream)
+            ConsoleLine.write(line + "\n", to: stream, protecting: protecting)
         }
     }
 
@@ -73,13 +74,12 @@ public enum TranscribeDiagnostics {
     /// the diagnostics.
     ///
     /// The success line comes first on a terminal and last everywhere else.
-    /// That is the order `--explain` has always had: `print` buffered the line
-    /// until exit whenever stdout was not a terminal. Written out here so that
-    /// it does not depend on buffering, and so that a stdout whose reader has
-    /// gone cannot end the process before the diagnostics are out.
+    /// That is the order `--explain` had with the default buffering: `print`
+    /// kept the line until exit whenever stdout was not a terminal. Written out
+    /// here so that it does not depend on buffering, and so that a stdout whose
+    /// reader has gone cannot end the process before the diagnostics are out.
     ///
-    /// `protecting` runs the write of the diagnostics, and only that: the CLI
-    /// passes `ignoringSIGPIPE`. It is not called when there are none.
+    /// `protecting` is handed to `ConsoleLine` for the diagnostics only.
     public static func report(
         _ outcome: TranscribeOutcome, explain: Bool,
         out: UnsafeMutablePointer<FILE> = stdout,
@@ -92,9 +92,7 @@ public enum TranscribeDiagnostics {
             fputs(success, out)
             fflush(out)
         }
-        if !lines(for: outcome, explain: explain).isEmpty {
-            protecting { emit(for: outcome, explain: explain, to: err) }
-        }
+        emit(for: outcome, explain: explain, to: err, protecting: protecting)
         if !onTerminal { fputs(success, out) }
     }
 }

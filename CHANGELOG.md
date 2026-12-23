@@ -25,12 +25,15 @@ All notable changes to bestASR are documented here. The format follows
   (#164).
 
   - **`--explain` output is unchanged**, redirected or not, and does not repeat
-    the warnings outside the explanation block.
+    the warnings outside the explanation block. One exception: with an
+    unbuffered stdout (`NSUnbufferedIO=YES`) that is not a terminal, the
+    `Wrote …` line used to come first and now comes last, as with a buffered one.
   - **The unverified-model notice (#50) is now in both `reason` and `warnings`**
     of a recommendation. It used to be in `reason` only, so the default path
     could not see it. The `reason` entry stays, so a client of the `recommend`
     JSON (also returned by the MCP tool) that reads only `reason` keeps finding
-    it; `warnings` gains one entry.
+    it; `warnings` gains one entry. The library's `Router.recommend` returns
+    the same two arrays.
   - **The quality-floor bypass notice stays in `reason` only**, as
     `openspec/specs/asr-routing/spec.md` requires.
   - **A stderr that cannot be written no longer changes the exit status** when
@@ -41,7 +44,8 @@ All notable changes to bestASR are documented here. The format follows
     Those lines now go through `ConsoleLine`, which ignores the failed write and
     also keeps text after an embedded NUL. The process ignores SIGPIPE while it
     writes them. Limits: the lines are then lost, short writes are not retried
-    (#150), and a few other messages still abort (#157).
+    (#150), a full pipe whose reader does not read makes the run wait, and a few
+    other messages still abort (#157).
   - `scripts/install.sh` builds the three executable products by name, so it
     does not also compile the test fixture below.
   - **Tests run the command.** `bestasr-diagnostics-probe` executes the real

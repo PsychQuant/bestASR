@@ -41,10 +41,18 @@ public enum ConsoleLine {
     /// `text` is written exactly as given; callers that want a line break
     /// include it. Nothing is appended, so a caller can compose a line from
     /// several calls without this deciding where it ends.
-    public static func write(_ text: String, to stream: UnsafeMutablePointer<FILE>) {
+    ///
+    /// `protecting` runs the write itself, once the bytes are ready; the CLI
+    /// passes `ignoringSIGPIPE`. It is not called when `text` is empty.
+    public static func write(
+        _ text: String, to stream: UnsafeMutablePointer<FILE>,
+        protecting: (() -> Void) -> Void = { $0() }
+    ) {
         var bytes = Array(text.utf8)
         guard !bytes.isEmpty else { return }
-        _ = fwrite(&bytes, 1, bytes.count, stream)
-        fflush(stream)
+        protecting {
+            _ = fwrite(&bytes, 1, bytes.count, stream)
+            fflush(stream)
+        }
     }
 }

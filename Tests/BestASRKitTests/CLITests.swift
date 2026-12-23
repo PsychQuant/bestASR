@@ -832,6 +832,8 @@ struct TranscribeCommandWiringTests {
         case deadStdout, deadStderr
         /// `deadStdout`, with the shell replaced by the command.
         case deadStdoutNoShell
+        /// `deadStdout`, started by a caller that ignores SIGPIPE.
+        case deadStdoutSignalIgnored
         /// No stderr at all, the shell's `2>&-`, and one opened for reading.
         case closedStderr, readOnlyStderr
         /// Both descriptors share one open file, the shell's `>f 2>&1`.
@@ -846,6 +848,7 @@ struct TranscribeCommandWiringTests {
             case .pipes: return ("", "")
             case .deadStdout: return (dead, ">&4 4>&-")
             case .deadStdoutNoShell: return (dead + "\nexec \"$@\" >&4 4>&-", "")
+            case .deadStdoutSignalIgnored: return ("trap '' PIPE\n" + dead, ">&4 4>&-")
             case .deadStderr: return (dead, "2>&4 4>&-")
             case .closedStderr: return ("", "2>&-")
             case .readOnlyStderr: return ("", "2</dev/null")
@@ -974,6 +977,22 @@ struct TranscribeCommandWiringTests {
         }
     }
 
+    /// The CLI puts back the action it found, so a caller that ignores SIGPIPE
+    /// gets a failed stdout write, which is not reported, and no signal.
+    // spectra-scenario: cli / a stdout nobody reads does not lose the diagnostics / the caller ignores SIGPIPE
+    @Test(arguments: ["NO", "YES"])
+    func `a caller that ignores SIGPIPE keeps it ignored`(unbuffered: String) async throws {
+        let args = ["--backend", "fluid-parakeet"]
+        let read = try await runTranscribe(args)
+        defer { try? FileManager.default.removeItem(at: read.dir) }
+        let unread = try await runTranscribe(
+            args, stdio: .deadStdoutSignalIgnored, extraEnvironment: ["NSUnbufferedIO": unbuffered])
+        defer { try? FileManager.default.removeItem(at: unread.dir) }
+        #expect(!read.err.isEmpty)
+        #expect(unread.err == read.err)
+        #expect(unread.status == 0)
+    }
+
     // spectra-scenario: cli / the exit status survives an unwritable stderr / two commands and two kinds of failure
     @Test(arguments: [Stdio.deadStderr, .closedStderr, .readOnlyStderr])
     fileprivate func `a failure keeps its exit status when stderr cannot be written`(
@@ -1010,12 +1029,15 @@ struct TranscribeCommandWiringTests {
     /// `--explain` output is unchanged, order included (#136's second
     /// acceptance line): redirected, the success line has always come last.
     // spectra-scenario: cli / redirected output keeps its order / both streams in one file
-    @Test(arguments: [[], ["--explain"]])
-    func `with both streams in one file the success line stays last`(extra: [String]) async throws {
+    @Test(arguments: [[], ["--explain"]], ["NO", "YES"])
+    func `with both streams in one file the success line stays last`(
+        extra: [String], unbuffered: String
+    ) async throws {
         let args = ["--backend", "fluid-parakeet"] + extra
         let apart = try await runTranscribe(args)
         defer { try? FileManager.default.removeItem(at: apart.dir) }
-        let together = try await runTranscribe(args, stdio: .oneFile)
+        let together = try await runTranscribe(
+            args, stdio: .oneFile, extraEnvironment: ["NSUnbufferedIO": unbuffered])
         defer { try? FileManager.default.removeItem(at: together.dir) }
 
         let written = together.dir.appendingPathComponent("out.txt").path
@@ -1176,11 +1198,34 @@ struct TranscribeReportTests {
     }
 }
 
-/// The probe is compiled by a whole-package build, which SwiftPM offers no way
-/// to prevent for an executable that tests depend on. It must go no further.
+/// SwiftPM compiles the probe in a whole-package build and for `swift test`,
+/// and gives it an implicit product; an executable that tests depend on cannot
+/// opt out. It must not reach an installation or a release.
 struct DiagnosticsProbeDistributionTests {
+    /// The part of a shell line before a comment.
+    private func active(_ line: Substring) -> Substring {
+        if line.drop(while: { $0 == " " }).hasPrefix("#") { return "" }
+        guard let comment = line.range(of: " #") else { return line }
+        return line[..<comment.lowerBound]
+    }
+
+    /// Whether a shell line runs a release build of the whole package.
+    private func buildsEverythingForRelease(_ line: Substring) -> Bool {
+        let command = active(line)
+        return command.contains("swift build") && command.contains("release")
+            && !command.contains(" --product ")
+    }
+
+    @Test func `a product named in a comment does not count`() {
+        #expect(buildsEverythingForRelease("swift build -c release"))
+        #expect(buildsEverythingForRelease("  swift build -c release # --product bestasr"))
+        #expect(!buildsEverythingForRelease("swift build -c release --product bestasr # note"))
+        #expect(!buildsEverythingForRelease("# swift build -c release"))
+        #expect(!buildsEverythingForRelease("swift build --build-tests"))
+    }
+
     // spectra-scenario: cli / the probe is not distributed / the manifest and the scripts
-    @Test func `the diagnostics probe is neither a product nor named by a script`() throws {
+    @Test func `the diagnostics probe is neither a declared product nor named by a script`() throws {
         let root = SpawnSiteSweepTests.repoRoot
         let manifest = try String(contentsOf: root.appendingPathComponent("Package.swift"), encoding: .utf8)
         let products = try #require(
@@ -1193,11 +1238,8 @@ struct DiagnosticsProbeDistributionTests {
         where name.hasSuffix(".sh") {
             let code = try String(contentsOf: scripts.appendingPathComponent(name), encoding: .utf8)
                 .split(separator: "\n")
-                .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("#") }
-            #expect(!code.contains { $0.contains("diagnostics-probe") }, "\(name)")
-            #expect(
-                !code.contains { $0.contains("swift build -c release") && !$0.contains("--product") },
-                "\(name)")
+            #expect(!code.contains { active($0).contains("diagnostics-probe") }, "\(name)")
+            #expect(!code.contains(where: buildsEverythingForRelease), "\(name)")
         }
     }
 }
@@ -1253,7 +1295,15 @@ struct ConsoleLineTests {
     }
 
     @Test func `an empty string writes nothing`() throws {
-        #expect(try captured { ConsoleLine.write("", to: $0) }.isEmpty)
+        var protected = 0
+        #expect(
+            try captured {
+                ConsoleLine.write("", to: $0) { write in
+                    protected += 1
+                    write()
+                }
+            }.isEmpty)
+        #expect(protected == 0)
     }
 
     /// That it flushes, which the CLI's SIGPIPE handling relies on: the signal
