@@ -208,7 +208,7 @@ tests:
 ---
 ### Requirement: recommend command emits JSON only
 
-`bestasr recommend <audio>` SHALL print exactly one JSON object describing the recommendation to standard output and SHALL NOT run transcription, exiting 0 on success. The JSON SHALL contain `backend`, `model`, `quantization`, `profile`, `data_source` (`measured` or `cold_start_prior`), `reason`, and `warnings`. Two keys are conditional and SHALL be **absent** rather than null when they do not apply: `measured` (an object carrying metric kind, error rate, and RTF) is present only when the data source is `measured`, and `language` only when a language was resolved — `--language auto` with detection unavailable resolves to none. `reason` explains the choice and `warnings` flags what bears on trusting the output; the split is editorial, not a classification rule — some trust-bearing notices live in `reason` where another spec places them (see `asr-routing`'s quality-floor bypass). The notice that the chosen catalog model is unverified on this machine SHALL be in both arrays. When a notice is in both arrays, its `reason` copy SHALL carry the prefix `warning: `. Both SHALL be arrays of strings, present even when empty, and a consumer that needs every notice SHALL read both.
+`bestasr recommend <audio>` SHALL print exactly one JSON object describing the recommendation to standard output and SHALL NOT run transcription, exiting 0 on success. The JSON SHALL contain `backend`, `model`, `quantization`, `profile`, `data_source` (`measured` or `cold_start_prior`), `reason`, and `warnings`. Two keys are conditional and SHALL be **absent** rather than null when they do not apply: `measured` (an object carrying metric kind, error rate, and RTF) is present only when the data source is `measured`, and `language` only when a language was resolved — `--language auto` with detection unavailable resolves to none. `reason` explains the choice and `warnings` flags what bears on trusting the output; the split is editorial, not a classification rule — some trust-bearing notices live in `reason` where another spec places them (see `asr-routing`'s quality-floor bypass). The notice that the chosen catalog model is unverified on this machine SHALL be in both arrays. When a notice is in both arrays, its `reason` copy SHALL carry the prefix `warning: `. The library call `Router.recommend`, which the JSON is built from, SHALL return both arrays with these entries. Both SHALL be arrays of strings, present even when empty, and a consumer that needs every notice SHALL read both.
 
 #### Scenario: recommend output is machine-readable
 
@@ -435,7 +435,7 @@ code:
 ---
 ### Requirement: transcribe reports router warnings without being asked
 
-When a `bestasr transcribe` run completes, the command SHALL write the line `Wrote <format> transcript to <path>` to standard output and nothing else there. Without `--explain` it SHALL write each router warning to standard error, prefixed `warning: ` and followed by a line break, and SHALL write nothing to standard error of its own when there is no warning. With `--explain` it SHALL write the explanation block, which contains every warning exactly once, and SHALL NOT also write warnings prefixed `warning: `. When standard output is a terminal the success line SHALL be written before the diagnostics; otherwise it SHALL be written after them, whatever the buffering of the stream. These diagnostics are best effort: when writing them fails for any reason and standard output can be written, the run SHALL still exit with status 0, and what was not written is lost without a retry. While it writes them, and only then, the process SHALL ignore SIGPIPE; afterwards it SHALL restore the previous action.
+When a `bestasr transcribe` run completes, the command SHALL write the line `Wrote <format> transcript to <path>` to standard output and nothing else there. Without `--explain` it SHALL write each router warning to standard error, prefixed `warning: ` and followed by a line break, and SHALL write nothing to standard error of its own when there is no warning. With `--explain` it SHALL write the explanation block, which contains every warning exactly once, and SHALL NOT also write warnings prefixed `warning: `. When standard output is a terminal the success line SHALL be written before the diagnostics; otherwise it SHALL be written after them, whatever the buffering of the stream. These diagnostics are best effort: when writing them fails for any reason and standard output can be written, the run SHALL still exit with status 0, and what was not written is lost without a retry. A write that does not fail but waits, as with a full pipe whose reader is not reading, SHALL make the run wait too. While it writes them, and only then, the process SHALL ignore SIGPIPE; afterwards it SHALL restore the previous action.
 
 #### Scenario: a substituted backend is announced without --explain
 
@@ -499,18 +499,24 @@ When a `bestasr transcribe` run completes, the command SHALL write the line `Wro
 
 - **WHEN** the reader of standard output has exited and standard error is readable
 - **THEN** the diagnostics are written to standard error before the success line is attempted
-- **AND** that attempt ends the process with SIGPIPE
+- **AND** that attempt ends the process with SIGPIPE, unless the caller started the command with SIGPIPE ignored
 
 ##### Example: the reader of stdout has gone
 
-- **GIVEN** standard output is a pipe with no reader and only `whisperkit` is available
+- **GIVEN** standard output is a pipe with no reader, SIGPIPE has its default action, and only `whisperkit` is available
 - **WHEN** the user runs `bestasr transcribe a.wav --backend fluid-parakeet`, with or without `--explain`
 - **THEN** standard error carries the same text as in a run whose standard output is read, and SIGPIPE ends the process, whether standard output is buffered or not
+
+##### Example: the caller ignores SIGPIPE
+
+- **GIVEN** standard output is a pipe with no reader, the caller started the command with SIGPIPE ignored, and only `whisperkit` is available
+- **WHEN** the user runs `bestasr transcribe a.wav --backend fluid-parakeet`
+- **THEN** standard error carries the same text as in a run whose standard output is read, and the exit status is 0, whether standard output is buffered or not
 
 ---
 ### Requirement: the diagnostics probe is not distributed
 
-The package contains the executable target `bestasr-diagnostics-probe`, which the tests run; a whole-package build compiles it. It SHALL NOT be a product of the package, and the scripts under `scripts/` SHALL NOT build, install, or release it.
+The package contains the executable target `bestasr-diagnostics-probe`, which the tests run. SwiftPM compiles it in a whole-package build and for `swift test`, and gives it an implicit product. `Package.swift` SHALL NOT declare a product for it, and the scripts under `scripts/` SHALL NOT compile it in a release build, install it, or deliver it. A script that runs `swift test` compiles it for testing, which is allowed.
 
 #### Scenario: the probe is not distributed
 
@@ -520,5 +526,5 @@ The package contains the executable target `bestasr-diagnostics-probe`, which th
 ##### Example: the manifest and the scripts
 
 - **GIVEN** the repository at this commit
-- **WHEN** the product list of `Package.swift` and the shell scripts under `scripts/` are read
-- **THEN** neither names `bestasr-diagnostics-probe` outside a comment, and every `swift build -c release` line names a product
+- **WHEN** the declared products of `Package.swift` and the shell scripts under `scripts/` are read
+- **THEN** neither names `bestasr-diagnostics-probe` outside a comment, and every line that runs a release `swift build` passes `--product` outside a comment
