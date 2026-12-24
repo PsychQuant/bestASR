@@ -22,6 +22,10 @@ dist/
 # Never commit voice samples even if a context dir lives inside the repo.
 **/voices/
 
+# IDD config: it can hold a shell command that the CI gate runs, so each
+# clone keeps its own copy and no commit can set it (#214)
+.claude/.idd/local.json
+
 # IDD tree-lock (idd-tree-lock.sh #183) — per-machine session state, not tracked
 .claude/.idd/tree-lock
 .claude/.idd/state/
