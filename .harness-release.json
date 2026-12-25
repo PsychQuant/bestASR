@@ -1,0 +1,13 @@
+{
+  "repository": "bestLocalAI/bestASR",
+  "plugin_dir": "plugins/bestasr",
+  "version_files": [
+    { "path": "Sources/BestASRKit/Models/DataModels.swift", "text": "public static let current = \"{version}\"" },
+    { "path": ".claude-plugin/marketplace.json", "text": "\n    \"version\": \"{version}\"" },
+    { "path": ".claude-plugin/marketplace.json", "text": "\"name\": \"bestasr\",\n      \"version\": \"{version}\"" }
+  ],
+  "test": "swift test && BESTASR_BIN='swift run -c release bestasr' ./scripts/regression-gate.sh",
+  "build": "./scripts/release-mcp.sh build",
+  "notarize": "./scripts/release-mcp.sh notarize",
+  "assets": ["bestasr-mcp", "bestasr-mcp.sha256"]
+}

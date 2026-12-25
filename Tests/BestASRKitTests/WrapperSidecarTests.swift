@@ -120,6 +120,30 @@ struct WrapperSidecarTests {
             "a matching v2 sidecar must not trigger resolution; got: \(stderr)")
     }
 
+    /// #216: the server can only say that it is not the version the plugin names
+    /// when the wrapper tells it which one that is.
+    @Test func `The wrapper tells the program which version the plugin names`() async throws {
+        let sandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wrapper-env-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: sandbox, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+        let pinned = try pluginVersion()
+        let program = sandbox.appendingPathComponent("bestasr-mcp")
+        try "#!/bin/sh\necho \"plugin=$BESTASR_PLUGIN_VERSION\" >&2\n"
+            .write(to: program, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755], ofItemAtPath: program.path)
+        try "v2:\(pinned)".write(
+            to: sandbox.appendingPathComponent(".bestasr-mcp.version"),
+            atomically: true, encoding: .utf8)
+
+        var env = ProcessInfo.processInfo.environment
+        env["BESTASR_WRAPPER_INSTALL_DIR"] = sandbox.path
+        env["BESTASR_MCP_ALLOW_UNSIGNED"] = "1"
+        let stderr = try await runScript(Self.wrapper.path, env: env)
+        #expect(stderr.contains("plugin=\(pinned)"), "got: \(stderr)")
+    }
+
     /// No sidecar at all is a first install, not a legacy one — the message must
     /// not blame a sidecar that never existed.
     @Test func `A missing sidecar reads as a first install`() async throws {

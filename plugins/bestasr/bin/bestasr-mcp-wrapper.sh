@@ -343,4 +343,7 @@ if ! verify_binary "$BINARY"; then
         exit 1
     fi
 fi
+# The server says so in its replies when it is not this version (#216): nobody
+# in the conversation sees what this script prints to stderr.
+export BESTASR_PLUGIN_VERSION="$DESIRED_VERSION"
 exec "$BINARY" "$@"

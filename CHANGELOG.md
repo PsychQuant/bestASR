@@ -5,8 +5,19 @@ All notable changes to bestASR are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **The program, the plugin and the marketplace always have the same version
+  (#216)**, also when only a skill changed. `scripts/release.sh` now makes the
+  whole release (`plan`, `prepare`, `publish`): it publishes the binary first
+  and pushes `main` last, so the plugin never names a binary that is not there.
+  CI fails when the numbers differ or the release is missing.
+
 ### Fixed
 
+- **An older binary than the plugin names is no longer silent (#216)**: the
+  replies of `list_backends`, `transcribe` and `transcribe_result` say which
+  version the plugin names and which one answered. Before, only stderr did.
 - **Router warnings never reached the user without `--explain` (#136)**: every
   warning the router produced was folded into the `explanation` prose block,
   which `bestasr transcribe` printed **only** under `--explain`. A run that
