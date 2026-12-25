@@ -6,7 +6,7 @@
     { "path": ".claude-plugin/marketplace.json", "text": "\n    \"version\": \"{version}\"" },
     { "path": ".claude-plugin/marketplace.json", "text": "\"name\": \"bestasr\",\n      \"version\": \"{version}\"" }
   ],
-  "test": "swift test && BESTASR_BIN='swift run -c release bestasr' ./scripts/regression-gate.sh",
+  "test": "swift test && swift build -c release --product bestasr && BESTASR_BIN=\"$PWD/.build/release/bestasr\" ./scripts/regression-gate.sh",
   "build": "./scripts/release-mcp.sh build",
   "notarize": "./scripts/release-mcp.sh notarize",
   "assets": ["bestasr-mcp", "bestasr-mcp.sha256"]
