@@ -1,7 +1,7 @@
 import Foundation
 
 public enum BestASRVersion {
-    public static let current = "0.17.0"
+    public static let current = "0.18.0"
 }
 
 // MARK: - Backends

@@ -6,12 +6,12 @@
   },
   "metadata": {
     "description": "Benchmark-driven local ASR for Apple Silicon — MCP server + agent workflow skills",
-    "version": "0.17.0"
+    "version": "0.18.0"
   },
   "plugins": [
     {
       "name": "bestasr",
-      "version": "0.17.0",
+      "version": "0.18.0",
       "source": "./plugins/bestasr",
       "description": "bestASR for agents: bundles the bestasr-mcp MCP server (benchmark-driven ASR routing over stdio — transcribe/recommend/list_backends/list_models/corpus_add, notarized binary auto-downloaded on install) plus workflow skills — transcript (any source → SRT), context-ingest (documents → context.json), and srt-proofread (three-axis correction with immutable timecodes)."
     }
