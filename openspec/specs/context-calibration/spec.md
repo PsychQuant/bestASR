@@ -46,7 +46,7 @@ code:
 ---
 ### Requirement: Load and validate the context.json schema
 
-The system SHALL load `context.json` from the resolved directory and validate it: version 1 is the supported value, and a file without `version` SHALL be read as version 1 (files written before the field existed), while an explicit `null` SHALL be refused like any other wrong type; `language`, `terms`, `names` (objects with `name`, optional `aliases`, optional `role`), `phrases`, and `notes` are optional. An unknown version or a malformed file SHALL produce a clear usage error naming the file; when a field is missing or has the wrong type, the error SHALL name that field, and it SHALL say that another context directory can be passed to transcribe without the file. The `notes` field SHALL NOT contribute to the rendered prompt.
+The system SHALL load `context.json` from the resolved directory and validate it: version 1 is the supported value, and a file without `version` SHALL be read as version 1 (files written before the field existed), while an explicit `null` SHALL be refused like any other wrong type; `language`, `terms`, `names` (objects with `name`, optional `aliases`, optional `role`), `phrases`, and `notes` are optional. When the directory was passed explicitly (`--context-dir`, or `context_dir` over MCP), an unknown version or a malformed file SHALL produce a clear usage error naming the file; when a field is missing or has the wrong type, the error SHALL name that field, and it SHALL say that another context directory can be passed to transcribe without the file. When the directory was found by the working-directory or global layer, the same problems SHALL NOT stop the run: the system SHALL emit a warning that names the file and the problem (the field, where one is at fault) and says how to use the context again, SHALL ignore that directory, and SHALL continue without context; the next layer SHALL NOT be consulted in its place. The `notes` field SHALL NOT contribute to the rendered prompt.
 
 #### Scenario: Valid v1 file loads
 
@@ -61,12 +61,12 @@ The system SHALL load `context.json` from the resolved directory and validate it
 
 #### Scenario: Unknown version is rejected clearly
 
-- **WHEN** context.json declares version 99
+- **WHEN** context.json in a directory passed with `--context-dir` declares version 99
 - **THEN** a usage error names the file and states that version 1 is supported
 
 #### Scenario: Malformed JSON is rejected clearly
 
-- **WHEN** context.json is not valid JSON
+- **WHEN** context.json in a directory passed with `--context-dir` is not valid JSON
 - **THEN** a usage error names the file
 
 #### Scenario: A file without version is read as version 1
@@ -76,8 +76,18 @@ The system SHALL load `context.json` from the resolved directory and validate it
 
 #### Scenario: A missing or mistyped field is named
 
-- **WHEN** context.json lists a name object without `name`
+- **WHEN** context.json in a directory passed with `--context-dir` lists a name object without `name`
 - **THEN** a usage error names the file and the field `names[0].name`, and mentions passing another context directory
+
+#### Scenario: An automatically found context that cannot be used is a warning
+
+- **WHEN** no context directory is passed and `./.bestasr/context/context.json` declares version 99 or is not valid JSON
+- **THEN** a warning names the file and the problem, no context is loaded, and the transcription completes
+
+#### Scenario: A broken working-directory layer does not fall through
+
+- **WHEN** no context directory is passed, `./.bestasr/context/context.json` is not valid JSON, and the global directory holds a valid context.json
+- **THEN** a warning names the working-directory file and no context is loaded, the global one included
 
 
 <!-- @trace

@@ -67,27 +67,37 @@ public struct ContextDocument: Codable, Sendable, Equatable {
     /// versions are usage errors naming the file (spec scenarios); a field
     /// that is missing or has the wrong type is named in the message.
     public static func load(data: Data, fileName: String) throws -> ContextDocument {
+        do {
+            return try validate(data: data, fileName: fileName)
+        } catch let unusable as UnusableContext {
+            throw unusable.usageError
+        }
+    }
+
+    /// `load` without the way out: what is wrong, naming the file. Which way
+    /// out applies depends on how the directory was found (#209), so the
+    /// caller adds it.
+    static func validate(data: Data, fileName: String) throws -> ContextDocument {
         let document: ContextDocument
         do {
             document = try JSONDecoder().decode(ContextDocument.self, from: data)
         } catch {
-            throw BestASRError.usage(
-                "cannot parse \(fileName): \(describe(error, data: data)); "
-                    + "expected a version-\(supportedVersion) context document. "
-                    + otherDirectoryHint
+            throw UnusableContext(
+                problem: "cannot parse \(fileName): \(describe(error, data: data)); "
+                    + "expected a version-\(supportedVersion) context document"
             )
         }
         guard document.version == supportedVersion else {
-            throw BestASRError.usage(
-                "\(fileName) declares version \(document.version); "
-                    + "version \(supportedVersion) is supported. " + otherDirectoryHint
+            throw UnusableContext(
+                problem: "\(fileName) declares version \(document.version); "
+                    + "version \(supportedVersion) is supported"
             )
         }
         return document
     }
 
     /// The way out when a context.json cannot be used (#209).
-    private static let otherDirectoryHint =
+    static let otherDirectoryHint =
         "To transcribe without it, pass another folder as the context directory "
         + "(--context-dir, or context_dir over MCP)"
 
@@ -127,5 +137,19 @@ public struct ContextDocument: Codable, Sendable, Equatable {
         @unknown default:
             return error.localizedDescription
         }
+    }
+}
+
+/// A context file that cannot be used, described without the way out (#209).
+///
+/// A directory the caller named is a usage error that says how to run without
+/// it; one found by the working-directory or global layer is skipped with a
+/// warning instead (spec context-calibration: Load and validate the
+/// context.json schema).
+struct UnusableContext: Error, Equatable {
+    let problem: String
+
+    var usageError: BestASRError {
+        .usage(problem + ". " + ContextDocument.otherDirectoryHint)
     }
 }

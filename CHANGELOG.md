@@ -7,6 +7,22 @@ All notable changes to bestASR are documented here. The format follows
 
 ### Fixed
 
+- **A context.json found up the directory tree no longer stops the transcription
+  when it cannot be used (#209)**: with no `--context-dir`, the context directory
+  is looked for in `./.bestasr/context/` and then `~/.bestasr/context/`, so one
+  stale or malformed context.json there failed every transcription beneath it,
+  whatever the audio. Such a file is now a warning: it names the file and what is
+  wrong with it, the run continues without context, and the next layer is not
+  tried in its place.
+
+  ```
+  warning: context in /path/.bestasr/context was found automatically but cannot be used, so this run continues without context: /path/.bestasr/context/context.json declares version 99; version 1 is supported. Fix or remove the file to use this context again, or pass a context directory explicitly (--context-dir, or context_dir over MCP)
+  ```
+
+  A directory passed with `--context-dir` (`context_dir` over MCP) is still a
+  usage error (exit 2) when its context.json cannot be used. `recommend` lists
+  the same warning in `warnings`, and `benchmark` among its notes.
+
 - **Router warnings never reached the user without `--explain` (#136)**: every
   warning the router produced was folded into the `explanation` prose block,
   which `bestasr transcribe` printed **only** under `--explain`. A run that

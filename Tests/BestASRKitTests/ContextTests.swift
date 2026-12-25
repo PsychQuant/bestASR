@@ -186,6 +186,116 @@ struct ContextResolutionTests {
     }
 }
 
+// MARK: - #209 An automatically discovered context that cannot be used is a warning
+
+struct ContextDiscoveredFailureTests {
+    /// A temporary cwd and home; each given text is written as context.json in
+    /// that layer (`./.bestasr/context/` or `~/.bestasr/context/`).
+    private func layers(cwdFile: String?, globalFile: String?) throws -> (cwd: URL, home: URL) {
+        let cwd = try makeTempDir()
+        let home = try makeTempDir()
+        for (root, contents) in [(cwd, cwdFile), (home, globalFile)] {
+            guard let contents else { continue }
+            let dir = root.appendingPathComponent(".bestasr/context", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try contents.write(
+                to: dir.appendingPathComponent("context.json"), atomically: true, encoding: .utf8)
+        }
+        return (cwd, home)
+    }
+
+    @Test func `A malformed context in the working-directory layer is skipped with a warning`() throws {
+        let (cwd, home) = try layers(cwdFile: "not json", globalFile: nil)
+        defer { try? FileManager.default.removeItem(at: cwd); try? FileManager.default.removeItem(at: home) }
+
+        let resolution = try ContextLoader.loadForRun(flag: nil, cwd: cwd, home: home)
+
+        #expect(resolution.context == nil)
+        let warning = try #require(resolution.warning)
+        #expect(warning.contains(cwd.appendingPathComponent(".bestasr/context/context.json").path))
+        #expect(warning.contains("not valid JSON"))
+        #expect(warning.contains("continues without context"))
+        #expect(warning.contains("--context-dir"))
+    }
+
+    @Test func `An unsupported version in the global layer is skipped with a warning`() throws {
+        let (cwd, home) = try layers(cwdFile: nil, globalFile: #"{"version": 99, "terms": ["alpha"]}"#)
+        defer { try? FileManager.default.removeItem(at: cwd); try? FileManager.default.removeItem(at: home) }
+
+        let resolution = try ContextLoader.loadForRun(flag: nil, cwd: cwd, home: home)
+
+        #expect(resolution.context == nil)
+        let warning = try #require(resolution.warning)
+        #expect(warning.contains("declares version 99"))
+        #expect(warning.contains(home.path))
+    }
+
+    @Test func `A missing field in a discovered file is named in the warning`() throws {
+        let (cwd, home) = try layers(
+            cwdFile: #"{"version": 1, "names": [{"aliases": ["Che"]}]}"#, globalFile: nil)
+        defer { try? FileManager.default.removeItem(at: cwd); try? FileManager.default.removeItem(at: home) }
+
+        let warning = try #require(try ContextLoader.loadForRun(flag: nil, cwd: cwd, home: home).warning)
+        #expect(warning.contains("`names[0].name`"))
+        #expect(warning.contains("missing"))
+    }
+
+    /// First hit wins: a broken working-directory layer means no context, not
+    /// the global one — a different context than the user expects would be
+    /// worse than none.
+    @Test func `A broken working-directory layer does not fall through to the global layer`() throws {
+        let (cwd, home) = try layers(
+            cwdFile: "not json", globalFile: #"{"version": 1, "terms": ["global-term"]}"#)
+        defer { try? FileManager.default.removeItem(at: cwd); try? FileManager.default.removeItem(at: home) }
+
+        let resolution = try ContextLoader.loadForRun(flag: nil, cwd: cwd, home: home)
+        #expect(resolution.context == nil)
+        #expect(resolution.warning != nil)
+    }
+
+    @Test func `A usable discovered context loads without a warning`() throws {
+        let (cwd, home) = try layers(cwdFile: #"{"terms": ["alpha"]}"#, globalFile: nil)
+        defer { try? FileManager.default.removeItem(at: cwd); try? FileManager.default.removeItem(at: home) }
+
+        let resolution = try ContextLoader.loadForRun(flag: nil, cwd: cwd, home: home)
+        #expect(resolution.warning == nil)
+        #expect(resolution.context?.allTerms == ["alpha"])
+    }
+
+    /// The caller named the directory, so the problem is theirs to fix — the
+    /// usage error stays, with the way out (spec: Load and validate the
+    /// context.json schema).
+    @Test func `A malformed context in an explicitly passed directory is still a usage error`() throws {
+        let (cwd, home) = try layers(cwdFile: "not json", globalFile: nil)
+        defer { try? FileManager.default.removeItem(at: cwd); try? FileManager.default.removeItem(at: home) }
+        let explicit = cwd.appendingPathComponent(".bestasr/context").path
+
+        do {
+            _ = try ContextLoader.loadForRun(flag: explicit, cwd: cwd, home: home)
+            Issue.record("expected a usage error")
+        } catch let error as BestASRError {
+            let message = error.errorDescription ?? ""
+            #expect(error.exitCode == 2)
+            #expect(message.contains("context.json"))
+            #expect(message.contains("not valid JSON"))
+            #expect(message.contains("context_dir"))
+        } catch { Issue.record("unexpected error type: \(error)") }
+    }
+
+    @Test func `An unsupported version in an explicitly passed directory is still a usage error`() throws {
+        let (cwd, home) = try layers(cwdFile: #"{"version": 99}"#, globalFile: nil)
+        defer { try? FileManager.default.removeItem(at: cwd); try? FileManager.default.removeItem(at: home) }
+        let explicit = cwd.appendingPathComponent(".bestasr/context").path
+
+        #expect(throws: BestASRError.self) {
+            _ = try ContextLoader.loadForRun(flag: explicit, cwd: cwd, home: home)
+        }
+        #expect(throws: BestASRError.self) {
+            _ = try ContextLoader.load(flag: explicit, cwd: cwd, home: home)
+        }
+    }
+}
+
 // MARK: - 1.3 Folder ingest (spec: Merge plain-text term lists / Loudly ignore unsupported document formats)
 
 struct ContextFolderTests {
