@@ -738,7 +738,7 @@ struct RegressionBaselineTests {
         let data = try Data(contentsOf: Self.repoRoot.appendingPathComponent(".harness-release.json"))
         let config = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         let command = try #require(config["test"] as? String)
-        let match = try #require(command.firstMatch(of: /BESTASR_BIN=("[^"]*"|'[^']*'|\S+) \S*regression-gate\.sh/))
+        let match = try #require(command.firstMatch(of: #/BESTASR_BIN=("[^"]*"|'[^']*'|\S+) \S*regression-gate\.sh/#))
         #expect(match.1.hasSuffix("/bestasr\"") && !match.1.contains(" "), "\(match.1)")
     }
 
