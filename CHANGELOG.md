@@ -15,6 +15,10 @@ All notable changes to bestASR are documented here. The format follows
 
 ### Fixed
 
+- **The regression gate of a release could not run (#218)**: `BESTASR_BIN` was a
+  whole command (`swift run -c release bestasr`), and the gate uses it as the name of
+  one program. A release now builds `bestasr` first and gives its path. The gate
+  refuses a `BESTASR_BIN` that is not a program, and prints why a corpus failed.
 - **An older binary than the plugin names is no longer silent (#216)**: the
   replies of `list_backends`, `transcribe` and `transcribe_result` say which
   version the plugin names and which one answered. Before, only stderr did.
