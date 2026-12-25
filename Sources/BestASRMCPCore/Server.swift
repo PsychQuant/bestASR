@@ -22,8 +22,17 @@ public actor BestASRMCPServer {
     /// result call cannot itself become the unbounded block it exists to avoid.
     static let resultWaitCap: Duration = .seconds(25)
 
-    public init(core: CommandCore = .live()) {
+    /// What a reply says when this program is not the version the plugin names
+    /// (#216). The wrapper runs an older one when the release is missing or
+    /// cannot be downloaded, and what it prints to stderr reaches nobody.
+    let versionNote: String?
+
+    public init(
+        core: CommandCore = .live(),
+        pluginVersion: String? = ProcessInfo.processInfo.environment["BESTASR_PLUGIN_VERSION"]
+    ) {
         self.core = core
+        self.versionNote = Self.versionNote(pluginVersion: pluginVersion)
         self.server = Server(
             name: "bestasr-mcp",
             version: BestASRVersion.current,
@@ -35,6 +44,15 @@ public actor BestASRMCPServer {
         await registerHandlers()
         try await server.start(transport: StdioTransport())
         await server.waitUntilCompleted()
+    }
+
+    static func versionNote(pluginVersion: String?) -> String? {
+        guard let pluginVersion, !pluginVersion.isEmpty, pluginVersion != BestASRVersion.current
+        else { return nil }
+        return "note: the bestasr plugin is \(pluginVersion), and the program that answered is "
+            + "\(BestASRVersion.current). That is expected for a program you built yourself. Otherwise "
+            + "restart Claude Code to download the matching one; if this note stays, release "
+            + "v\(pluginVersion) of bestLocalAI/bestASR may be missing or could not be downloaded."
     }
 
     // MARK: - Tools (internal so tests enumerate + cross-check dispatch)
@@ -237,6 +255,15 @@ public actor BestASRMCPServer {
     /// Dispatch — every failure becomes a loud tool error; the server loop
     /// never dies on a bad call (spec mcp-surface: errors are loud and typed).
     func execute(name: String, arguments: [String: Value]) async -> CallTool.Result {
+        let result = await answer(name: name, arguments: arguments)
+        guard let versionNote, ["list_backends", "transcribe", "transcribe_result"].contains(name)
+        else { return result }
+        // An item of its own, so a JSON reply can still be parsed.
+        return CallTool.Result(
+            content: result.content + [.text(versionNote)], isError: result.isError)
+    }
+
+    private func answer(name: String, arguments: [String: Value]) async -> CallTool.Result {
         do {
             let text = try await dispatch(name: name, arguments: arguments)
             return CallTool.Result(content: [.text(text)], isError: false)

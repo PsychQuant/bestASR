@@ -15,6 +15,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  versions:
+    # The program, the plugin and the marketplace have one version, and its
+    # release has the binary that the plugin downloads (#216).
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: PsychQuantAgent/che-plugin-devtools
+          ref: ec9f3a5ea6e5559e49b310f59d56c8c0e2b9ff47  # one-release.sh
+          path: .harness
+      - name: One version, and its release is there
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .harness/plugins/harness-devtools/scripts/one-release.sh check
   test:
     runs-on: macos-15  # arm64; Xcode built-in toolchain (swiftly 6.2.4 crashes release builds — see README Requirements)
     steps:

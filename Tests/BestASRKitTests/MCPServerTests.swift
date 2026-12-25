@@ -22,6 +22,36 @@ struct MCPServerTests {
         }
     }
 
+    /// #216: the wrapper runs an older binary when the one the plugin names is
+    /// not there, and stderr does not reach the person in the conversation.
+    // spectra-scenario: mcp-surface / a program of another version than the plugin names / which replies carry the note
+    @Test(arguments: [
+        ("list_backends", "9.9.9", true),
+        ("transcribe", "9.9.9", true),
+        ("transcribe_result", "9.9.9", true),
+        ("list_models", "9.9.9", false),
+        ("list_backends", BestASRVersion.current, false),
+        ("list_backends", "", false),
+        ("list_backends", nil, false),
+    ] as [(String, String?, Bool)])
+    func `A reply says when the program is not the version the plugin names`(
+        tool: String, pluginVersion: String?, noted: Bool
+    ) async {
+        let server = BestASRMCPServer(pluginVersion: pluginVersion)
+        let result = await server.execute(name: tool, arguments: [:])
+        let texts = result.content.compactMap { item -> String? in
+            if case .text(let text, _, _) = item { return text }
+            return nil
+        }
+        #expect(texts.count == (noted ? 2 : 1))
+        // The note is an item of its own, so a JSON reply can still be parsed.
+        #expect(texts.first?.contains("9.9.9") == false)
+        if noted {
+            #expect(texts.last?.contains("9.9.9") == true)
+            #expect(texts.last?.contains(BestASRVersion.current) == true)
+        }
+    }
+
     @Test func `Required arguments are declared in the schemas`() throws {
         let tools = BestASRMCPServer.defineTools()
         func required(_ name: String) -> [String] {

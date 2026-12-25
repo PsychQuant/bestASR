@@ -138,3 +138,40 @@ The `recommend` tool SHALL return the JSON object that `bestasr recommend` print
 - **GIVEN** a machine where only `whisperkit` is available and no benchmark records exist
 - **WHEN** `recommend` is called with `language` `zh`, and the CLI's recommendation is built for the same file and language
 - **THEN** both texts are identical
+
+---
+### Requirement: Replies name a version that differs from the plugin
+
+The wrapper SHALL tell the server which version the plugin names. When that is not the version of the server, the replies of `list_backends`, `transcribe` and `transcribe_result` SHALL carry one more text item that names both versions and what to do. The item SHALL be separate from the reply, so that a JSON reply can still be parsed. A server that was not told a version SHALL add nothing.
+
+#### Scenario: a program of another version than the plugin names
+
+- **WHEN** a tool is called on a server whose version differs from the one the plugin names
+- **THEN** the person in the conversation can read both versions
+
+##### Example: which replies carry the note
+
+| Tool | Version the plugin names | Note |
+| ---- | ------------------------ | ---- |
+| `list_backends` | 9.9.9 | yes |
+| `transcribe` | 9.9.9 | yes |
+| `transcribe_result` | 9.9.9 | yes |
+| `list_models` | 9.9.9 | no |
+| `list_backends` | the version of the server | no |
+| `list_backends` | none | no |
+
+<!-- @trace
+source: idd-216-one-version
+updated: 2026-12-25
+code:
+  - .claude-plugin/marketplace.json
+  - Tests/BestASRKitTests/MCPServerTests.swift
+  - plugins/bestasr/bin/bestasr-mcp-wrapper.sh
+  - .github/workflows/ci.yml
+  - Sources/BestASRMCPCore/Server.swift
+  - scripts/release.sh
+  - CHANGELOG.md
+  - .harness-release.json
+  - scripts/release-mcp.sh
+  - Tests/BestASRKitTests/WrapperSidecarTests.swift
+-->
