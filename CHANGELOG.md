@@ -5,6 +5,8 @@ All notable changes to bestASR are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-25
+
 ### Changed
 
 - **The program, the plugin and the marketplace always have the same version
