@@ -27,6 +27,12 @@ BASELINE="${BESTASR_BASELINE:-$DEFAULT_BASELINE}"
 COMPARE="$(cd "$(dirname "$0")" && pwd)/lib/baseline-compare.py"
 WORKLIST="$(cd "$(dirname "$0")" && pwd)/lib/baseline-worklist.py"
 
+# One program, not a command line: it is used as "$BIN" below.
+command -v -- "$BIN" >/dev/null 2>&1 || {
+  echo "✗ BESTASR_BIN is not a program: $BIN" >&2
+  echo "  build it (swift build -c release --product bestasr) and give its path: .build/release/bestasr" >&2
+  exit 1
+}
 [ -f "$BASELINE" ] || { echo "✗ baseline not found: $BASELINE" >&2; exit 1; }
 [ -f "$COMPARE" ]  || { echo "✗ compare stage missing: $COMPARE" >&2; exit 1; }
 [ -f "$WORKLIST" ] || { echo "✗ worklist stage missing: $WORKLIST" >&2; exit 1; }
@@ -212,10 +218,11 @@ while IFS=$'\t' read -r corpus language; do
   # greedy-only so golden comparisons are reproducible (#34 verify).
   if out=$("$BIN" benchmark "$wav" --reference "$srt" --language "$language" \
         --backends whisperkit --models "$MODEL" --decode-deterministic \
-        --json </dev/null 2>/dev/null); then
+        --json </dev/null 2>"$TMP/stderr"); then
     printf '%s' "$out" > "$TMP/results/$corpus.json"
   else
-    echo "✗ benchmark run failed for '$corpus'" >&2
+    echo "✗ benchmark run failed for '$corpus':" >&2
+    tail -n 5 "$TMP/stderr" | sed 's/^/    /' >&2
     FAILED_RUNS=$((FAILED_RUNS + 1))
   fi
 done < "$TMP/worklist.tsv"

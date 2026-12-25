@@ -672,9 +672,11 @@ struct RegressionBaselineTests {
         return f
     }
 
-    private func runGate(_ f: GateFixture) async throws -> (exit: Int32, output: String) {
+    private func runGate(_ f: GateFixture, bin: String? = nil) async throws -> (
+        exit: Int32, output: String
+    ) {
         var env = ProcessInfo.processInfo.environment
-        env["BESTASR_BIN"] = f.dir.appendingPathComponent("bestasr").path
+        env["BESTASR_BIN"] = bin ?? f.dir.appendingPathComponent("bestasr").path
         env["BESTASR_CORPORA_DIR"] = f.dir.appendingPathComponent("corpora").path
         env["BESTASR_BASELINE"] = f.baseline.path
         env["BESTASR_BASELINE_META"] = f.meta.path
@@ -710,6 +712,34 @@ struct RegressionBaselineTests {
         let r = try await runGate(f)
         #expect(r.exit != 0)
         #expect(r.output.contains("REGRESSION c1"))
+    }
+
+    @Test func `the gate script refuses a command line as its program`() async throws {
+        // BESTASR_BIN is used as one word. A command with arguments used to fail
+        // once for each corpus, with nothing that said why.
+        let f = try makeGateFixture(meta: #"{"corpora":["c1","c2"]}"#)
+        defer { try? FileManager.default.removeItem(at: f.dir) }
+        let r = try await runGate(f, bin: "swift run -c release bestasr")
+        #expect(r.exit != 0)
+        #expect(r.output.contains("BESTASR_BIN is not a program"), "\(r.output)")
+        #expect(!r.output.contains("benchmarking"), "it started the corpora: \(r.output)")
+    }
+
+    @Test func `the gate script says why a benchmark run failed`() async throws {
+        let f = try makeGateFixture(
+            meta: #"{"corpora":["c1","c2"]}"#, duringRun: "echo 'no such model' >&2; exit 4")
+        defer { try? FileManager.default.removeItem(at: f.dir) }
+        let r = try await runGate(f)
+        #expect(r.exit != 0)
+        #expect(r.output.contains("no such model"), "\(r.output)")
+    }
+
+    @Test func `the release hands the gate one program`() throws {
+        let data = try Data(contentsOf: Self.repoRoot.appendingPathComponent(".harness-release.json"))
+        let config = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let command = try #require(config["test"] as? String)
+        let match = try #require(command.firstMatch(of: #/BESTASR_BIN=("[^"]*"|'[^']*'|\S+) \S*regression-gate\.sh/#))
+        #expect(match.1.hasSuffix("/bestasr\"") && !match.1.contains(" "), "\(match.1)")
     }
 
     @Test func `the anchor survives the meta file changing during the run`() async throws {
