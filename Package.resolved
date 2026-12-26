@@ -1,13 +1,13 @@
 {
-  "originHash" : "c7b5bc997e90fdfd9c76b2d7cbb4e7ff5a1fdddf67f19788cfc9d55a77f4f11f",
+  "originHash" : "cf93d9bd269327adc5d460ca7306fc3ff8a01abbd7956e74e602f6c4c2eb7cee",
   "pins" : [
     {
-      "identity" : "eventsource",
+      "identity" : "che-mcp-kit-swift",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/mattt/eventsource.git",
+      "location" : "https://github.com/PsychQuant/che-mcp-kit-swift.git",
       "state" : {
-        "revision" : "a3a85a85214caf642abaa96ae664e4c772a59f6e",
-        "version" : "1.4.1"
+        "revision" : "ebdd1ce477b374ec4c462cc718daf3d9eb98422b",
+        "version" : "0.3.0"
       }
     },
     {
@@ -96,8 +96,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/modelcontextprotocol/swift-sdk.git",
       "state" : {
-        "revision" : "a0ae212ebf6eab5f754c3129608bc5557637e605",
-        "version" : "0.12.1"
+        "revision" : "b91d1f08f156dafb5028e59f652b02a2ead029fa",
+        "version" : "1.0.0"
       }
     },
     {
@@ -125,6 +125,15 @@
       "state" : {
         "revision" : "e2adabbe7d98dc4d0ab9a5b75424ecc42a9cdbef",
         "version" : "0.18.0"
+      }
+    },
+    {
+      "identity" : "yams",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/jpsim/Yams.git",
+      "state" : {
+        "revision" : "ec58c1dfc0eed69642d2a68458449e72edcdcabf",
+        "version" : "6.4.1"
       }
     },
     {

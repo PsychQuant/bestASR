@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "bestasr",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v15)],
     products: [
         .executable(name: "bestasr", targets: ["bestasr"]),
         .executable(name: "bestasr-mcp", targets: ["bestasr-mcp"]),
@@ -16,9 +16,7 @@ let package = Package(
         .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.15.5"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.3.0"),
         // #80 MCP surface — same SDK family as the che-mcps servers
-        .package(
-            url: "https://github.com/modelcontextprotocol/swift-sdk.git",
-            .upToNextMinor(from: "0.12.0")),
+        .package(url: "https://github.com/PsychQuant/che-mcp-kit-swift.git", .upToNextMinor(from: "0.3.0")),
     ],
     targets: [
         .target(
@@ -62,14 +60,12 @@ let package = Package(
             name: "BestASRMCPCore",
             dependencies: [
                 "BestASRKit",
-                .product(name: "MCP", package: "swift-sdk"),
-            ],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+                .product(name: "CheMCPKit", package: "che-mcp-kit-swift"),
+            ]
         ),
         .executableTarget(
             name: "bestasr-mcp",
-            dependencies: ["BestASRMCPCore"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            dependencies: ["BestASRMCPCore"]
         ),
         // #87 GUI dual-track: logic in a library target (mirrors BestASRMCPCore)
         // so the session state machine is testable without SwiftUI.
