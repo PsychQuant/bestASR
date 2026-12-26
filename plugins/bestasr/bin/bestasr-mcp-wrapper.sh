@@ -88,6 +88,10 @@ if [[ -f "$PLUGIN_JSON" ]]; then
         | head -1 | cut -d'"' -f4 || true)
 fi
 
+# 0.19.0 and later need macOS 15; 0.18.0 is the last version for macOS 14.
+OS_MAJOR=$(sw_vers -productVersion 2>/dev/null | cut -d. -f1 || true)
+if [[ "$OS_MAJOR" =~ ^[0-9]+$ ]] && (( OS_MAJOR < 15 )); then DESIRED_VERSION="0.18.0"; fi
+
 # Read the installed version from the sidecar.
 #
 # The sidecar is schema-tagged `v2:<tag>` (#163 verify B1). An *untagged* value
