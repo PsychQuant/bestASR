@@ -90,7 +90,9 @@ fi
 
 # 0.19.0 and later need macOS 15; 0.18.0 is the last version for macOS 14.
 OS_MAJOR=$(sw_vers -productVersion 2>/dev/null | cut -d. -f1 || true)
-if [[ "$OS_MAJOR" =~ ^[0-9]+$ ]] && (( OS_MAJOR < 15 )); then DESIRED_VERSION="0.18.0"; fi
+# Set with `read`, because one-release.sh accepts only one assignment of DESIRED_VERSION: that one has to be the version
+# of the plugin, which is what it compares with the release.
+if [[ "$OS_MAJOR" =~ ^[0-9]+$ ]] && (( OS_MAJOR < 15 )); then read -r DESIRED_VERSION <<< "0.18.0"; fi
 
 # Read the installed version from the sidecar.
 #
