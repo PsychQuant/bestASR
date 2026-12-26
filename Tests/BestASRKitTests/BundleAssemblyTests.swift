@@ -70,7 +70,7 @@ struct BundleAssemblyTests {
                 from: Data(contentsOf: plistURL), format: nil) as? [String: Any])
         #expect(plist["CFBundleIdentifier"] as? String == "com.psychquant.bestASR")
         #expect(plist["CFBundleExecutable"] as? String == "bestASR")
-        #expect(plist["LSMinimumSystemVersion"] as? String == "14.0")
+        #expect(plist["LSMinimumSystemVersion"] as? String == "15.0")
         // Version comes from the same constant the app reports — no drift.
         #expect(plist["CFBundleShortVersionString"] as? String == BestASRVersion.current)
         #expect(plist["CFBundleVersion"] as? String == BestASRVersion.current)
