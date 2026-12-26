@@ -71,7 +71,9 @@ public enum ContextLoader {
 
     /// Load the resolved directory's contents. Returns nil when nothing
     /// resolves; an explicitly flagged directory that does not exist is a
-    /// usage error (the caller named it — silence would hide a typo).
+    /// usage error (the caller named it — silence would hide a typo), and so
+    /// is an unusable context.json in any resolved directory. A run calls
+    /// `loadForRun`, which skips an unusable directory the caller did not name.
     public static func load(
         flag: String?,
         cwd: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath),
@@ -83,7 +85,52 @@ public enum ContextLoader {
         if flag != nil, !directoryExists(directory) {
             throw BestASRError.usage("context directory not found: \(directory.path)")
         }
-        return try load(directory: directory)
+        do {
+            return try load(directory: directory)
+        } catch let unusable as UnusableContext {
+            throw unusable.usageError
+        }
+    }
+
+    /// What a run gets from the context directory: the loaded context, or —
+    /// when a directory the caller did not name cannot be used — no context
+    /// and the warning that says so (#209).
+    public struct Resolution: Sendable, Equatable {
+        public let context: LoadedContext?
+        public let warning: String?
+    }
+
+    /// `load(flag:)` for a run. A directory passed explicitly keeps every
+    /// error. A directory found by the working-directory or global layer that
+    /// cannot be read is skipped with a warning and the run continues without
+    /// context (spec context-calibration: Load and validate the context.json
+    /// schema): one stale file up the tree used to stop every transcription
+    /// beneath it, whatever the audio. The next layer is not consulted — first
+    /// hit wins, and a broken hit means no context, not a different one.
+    public static func loadForRun(
+        flag: String?,
+        cwd: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath),
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) throws -> Resolution {
+        if flag != nil {
+            return Resolution(context: try load(flag: flag, cwd: cwd, home: home), warning: nil)
+        }
+        guard let directory = resolveDirectory(flag: nil, cwd: cwd, home: home) else {
+            return Resolution(context: nil, warning: nil)
+        }
+        do {
+            return Resolution(context: try load(directory: directory), warning: nil)
+        } catch {
+            let problem = (error as? UnusableContext)?.problem ?? error.localizedDescription
+            return Resolution(context: nil, warning: skippedWarning(directory: directory, problem: problem))
+        }
+    }
+
+    static func skippedWarning(directory: URL, problem: String) -> String {
+        "context in \(directory.path) was found automatically but cannot be used, "
+            + "so this run continues without context: \(problem). "
+            + "Fix or remove the file to use this context again, or pass a context directory "
+            + "explicitly (--context-dir, or context_dir over MCP)"
     }
 
     static func load(directory: URL) throws -> LoadedContext {
@@ -100,7 +147,7 @@ public enum ContextLoader {
             let fileName = entry.lastPathComponent
             if fileName == "context.json" {
                 let data = try Data(contentsOf: entry)
-                document = try ContextDocument.load(data: data, fileName: entry.path)
+                document = try ContextDocument.validate(data: data, fileName: entry.path)
             } else if termListExtensions.contains(ext) {
                 termListTerms += parseTermList(try String(contentsOf: entry, encoding: .utf8))
             } else if ext.isEmpty && directoryExists(entry) {

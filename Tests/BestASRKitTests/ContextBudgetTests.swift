@@ -24,14 +24,24 @@ struct ContextBudgetTests {
 
     /// Same injection shape the other CommandCore tests use: mock engines,
     /// fixed host, temp store, deterministic clock.
-    private func core(engines: [any Engine]) -> CommandCore {
+    private func core(
+        engines: [any Engine], contextRoots: (cwd: URL, home: URL)? = nil
+    ) -> CommandCore {
         let scratch = FileManager.default.temporaryDirectory
             .appendingPathComponent("core-\(UUID().uuidString)", isDirectory: true)
+        guard let contextRoots else {
+            return CommandCore(
+                engines: engines,
+                detect: { Fixtures.m5Max },
+                store: BenchmarkStore(directory: scratch.appendingPathComponent("store")),
+                probe: FakeClock(step: 1.0).probe())
+        }
         return CommandCore(
             engines: engines,
             detect: { Fixtures.m5Max },
             store: BenchmarkStore(directory: scratch.appendingPathComponent("store")),
-            probe: FakeClock(step: 1.0).probe())
+            probe: FakeClock(step: 1.0).probe(),
+            contextRoots: { contextRoots })
     }
 
     /// The two budgets must actually differ on this fixture, or every other
@@ -54,7 +64,7 @@ struct ContextBudgetTests {
         let subject = core(engines: [])
 
         let bundle = try #require(
-            try subject.loadContext(flag: dir.path, capability: .supported(maxTokens: 224)))
+            try subject.loadContext(flag: dir.path, capability: .supported(maxTokens: 224)).bundle)
         let rendered = try #require(bundle.rendered)
 
         let loaded = try #require(try ContextLoader.load(flag: dir.path))
@@ -70,7 +80,7 @@ struct ContextBudgetTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let subject = core(engines: [])
 
-        let bundle = try #require(try subject.loadContext(flag: dir.path, capability: .unsupported))
+        let bundle = try #require(try subject.loadContext(flag: dir.path, capability: .unsupported).bundle)
         #expect(bundle.rendered == nil, "an unsupported engine must not get a rendered prompt")
         #expect(bundle.loaded.directory == dir.path, "the directory is still disclosed")
     }
@@ -83,7 +93,7 @@ struct ContextBudgetTests {
         let subject = core(engines: [])
 
         let bundle = try #require(
-            try subject.loadContext(flag: dir.path, capability: .supported(maxTokens: 0)))
+            try subject.loadContext(flag: dir.path, capability: .supported(maxTokens: 0)).bundle)
         #expect(bundle.rendered == nil, "a zero budget must not produce a prompt")
     }
 
@@ -97,7 +107,7 @@ struct ContextBudgetTests {
         let dir = try makeContextDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let subject = core(engines: [])
-        let bundle = try #require(try subject.loadContext(flag: dir.path, capability: .unsupported))
+        let bundle = try #require(try subject.loadContext(flag: dir.path, capability: .unsupported).bundle)
 
         let explanation = CommandCore.contextExplanation(bundle).joined(separator: "\n")
         #expect(!explanation.contains("injected"), "got: \(explanation)")
@@ -117,7 +127,7 @@ struct ContextBudgetTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let subject = core(engines: [])
         let bundle = try #require(
-            try subject.loadContext(flag: dir.path, capability: .supported(maxTokens: 224)))
+            try subject.loadContext(flag: dir.path, capability: .supported(maxTokens: 224)).bundle)
 
         let explanation = CommandCore.contextExplanation(bundle).joined(separator: "\n")
         #expect(explanation.contains("injected ("), "got: \(explanation)")
@@ -243,5 +253,96 @@ struct ContextBudgetTests {
         let json = try await subject.recommendJSON(
             audioPath: audio, selection: Self.selection(backend: "fluid-parakeet"))
         #expect(!json.contains("does not support context biasing"), "got: \(json)")
+    }
+
+    // MARK: - #209 a discovered context that cannot be used does not stop the run
+
+    /// A cwd whose `./.bestasr/context/context.json` holds `contents`, and an
+    /// empty home, so no other layer interferes.
+    private func discoveredContext(_ contents: String) throws -> (cwd: URL, home: URL) {
+        let cwd = try makeTempDir()
+        let home = try makeTempDir()
+        let dir = cwd.appendingPathComponent(".bestasr/context", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try contents.write(
+            to: dir.appendingPathComponent("context.json"), atomically: true, encoding: .utf8)
+        return (cwd, home)
+    }
+
+    /// The issue's case: an unrelated, stale context.json up the tree. The
+    /// transcript is written, no prompt reaches the engine, and the warning is
+    /// on the surface `transcribe` prints by default (#136).
+    @Test func `Transcribe continues past a discovered context that cannot be used`() async throws {
+        let (dir, audio) = try audioFixture()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let roots = try discoveredContext(#"{"version": 99, "terms": ["alpha"]}"#)
+        defer { try? FileManager.default.removeItem(at: roots.cwd); try? FileManager.default.removeItem(at: roots.home) }
+
+        let box = OptionsBox()
+        let subject = core(
+            engines: [
+                MockEngine(
+                    id: .whisperKit, available: true, promptCapability: .supported(maxTokens: 224)
+                ) { _, options in
+                    box.append(options)
+                    return RawTranscription(
+                        segments: [.init(start: 0, end: 1, text: "hello")], language: "en", duration: 1)
+                }
+            ],
+            contextRoots: roots)
+        let output = dir.appendingPathComponent("out.txt")
+        let outcome = try await subject.transcribe(
+            audioPath: audio,
+            selection: Self.selection(backend: "whisperkit"),
+            formatName: "txt",
+            outputPath: output.path)
+
+        #expect(FileManager.default.fileExists(atPath: output.path))
+        #expect(box.all.count == 1)
+        #expect(box.all.first?.prompt == nil, "the skipped context must not reach the engine")
+        let warning = try #require(outcome.warnings.first { $0.contains("cannot be used") })
+        #expect(warning.contains(roots.cwd.appendingPathComponent(".bestasr/context/context.json").path))
+        #expect(warning.contains("declares version 99"))
+        #expect(TranscribeDiagnostics.lines(for: outcome, explain: false).contains("warning: \(warning)"))
+        #expect(outcome.explanation.contains("! \(warning)"))
+    }
+
+    @Test func `Recommend lists a skipped discovered context among its warnings`() async throws {
+        let (dir, audio) = try audioFixture()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let roots = try discoveredContext("not json")
+        defer { try? FileManager.default.removeItem(at: roots.cwd); try? FileManager.default.removeItem(at: roots.home) }
+
+        let subject = core(engines: [MockEngine.fixed(.fluidParakeet)], contextRoots: roots)
+        let json = try await subject.recommendJSON(
+            audioPath: audio, selection: Self.selection(backend: "fluid-parakeet"))
+        #expect(json.contains("continues without context"), "got: \(json)")
+        #expect(json.contains("not valid JSON"), "got: \(json)")
+    }
+
+    /// The same broken file passed explicitly is the caller's to fix: the run
+    /// stops with a usage error, as before #209's third expectation.
+    @Test func `Transcribe still refuses an explicitly passed context that cannot be used`() async throws {
+        let (dir, audio) = try audioFixture()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let roots = try discoveredContext("not json")
+        defer { try? FileManager.default.removeItem(at: roots.cwd); try? FileManager.default.removeItem(at: roots.home) }
+
+        let subject = core(engines: [MockEngine.fixed(.whisperKit)], contextRoots: roots)
+        let output = dir.appendingPathComponent("out.txt")
+        do {
+            _ = try await subject.transcribe(
+                audioPath: audio,
+                selection: Self.selection(
+                    contextDir: roots.cwd.appendingPathComponent(".bestasr/context").path,
+                    backend: "whisperkit"),
+                formatName: "txt",
+                outputPath: output.path)
+            Issue.record("expected a usage error")
+        } catch let error as BestASRError {
+            #expect(error.exitCode == 2)
+            #expect((error.errorDescription ?? "").contains("not valid JSON"))
+        }
+        #expect(!FileManager.default.fileExists(atPath: output.path))
     }
 }

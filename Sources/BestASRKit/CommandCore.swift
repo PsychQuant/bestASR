@@ -38,6 +38,11 @@ public struct CommandCore: Sendable {
     /// #105: detects the audio's language when `--language auto` resolved to
     /// nil, so routing never falls back to language-agnostic ranking silently.
     let languageDetector: any AudioLanguageDetecting
+    /// Where an omitted context directory is looked for: the working directory
+    /// and the home directory (spec context-calibration three-layer
+    /// precedence). A seam so tests can place an automatically discovered
+    /// context without changing the process's directory (#209).
+    let contextRoots: @Sendable () -> (cwd: URL, home: URL)
 
     public init(
         engines: [any Engine],
@@ -51,7 +56,13 @@ public struct CommandCore: Sendable {
             try await SpeakerEnroller().embedding(for: $0)
         },
         dynamicHost: @escaping @Sendable () -> DynamicHostState = { .probe() },
-        languageDetector: any AudioLanguageDetecting = WhisperKitLanguageDetector()
+        languageDetector: any AudioLanguageDetecting = WhisperKitLanguageDetector(),
+        contextRoots: @escaping @Sendable () -> (cwd: URL, home: URL) = {
+            (
+                URL(fileURLWithPath: FileManager.default.currentDirectoryPath),
+                FileManager.default.homeDirectoryForCurrentUser
+            )
+        }
     ) {
         self.engines = engines
         self.detect = detect
@@ -61,6 +72,7 @@ public struct CommandCore: Sendable {
         self.dynamicHost = dynamicHost
         self.probe = probe
         self.languageDetector = languageDetector
+        self.contextRoots = contextRoots
     }
 
     /// Test seam for `live()` (#136).
@@ -128,8 +140,19 @@ public struct CommandCore: Sendable {
         let rendered: PromptRenderer.Rendered?
     }
 
-    /// Resolve + load + render. Returns nil when nothing resolves or the
-    /// directory holds neither values nor ignorable files — zero impact.
+    /// What `loadContext` produced: the bundle, and the warning for an
+    /// automatically discovered directory that was skipped (#209). Both nil
+    /// means no context, as before.
+    struct ContextLoad {
+        let bundle: ContextBundle?
+        let warning: String?
+    }
+
+    /// Resolve + load + render. The bundle is nil when nothing resolves or the
+    /// directory holds neither values nor ignorable files — zero impact — and
+    /// when an automatically discovered directory cannot be used, which comes
+    /// back as the warning instead of an error (#209). An explicitly passed
+    /// directory that cannot be used still throws.
     /// A directory that only holds unsupported files still returns a bundle
     /// (prompt nil) so the ignore list is disclosed loudly, never silently.
     ///
@@ -143,15 +166,23 @@ public struct CommandCore: Sendable {
     ///   `nil` means "no single backend applies" — the benchmark's ±context
     ///   delta mode measures many candidates in one run — and keeps the
     ///   previous global default.
-    func loadContext(flag: String?, capability: PromptCapability? = nil) throws -> ContextBundle? {
-        guard let loaded = try ContextLoader.load(flag: flag) else { return nil }
-        if loaded.isEmpty && loaded.ignoredFiles.isEmpty { return nil }
+    func loadContext(flag: String?, capability: PromptCapability? = nil) throws -> ContextLoad {
+        let roots = contextRoots()
+        let resolution = try ContextLoader.loadForRun(flag: flag, cwd: roots.cwd, home: roots.home)
+        guard let loaded = resolution.context else {
+            return ContextLoad(bundle: nil, warning: resolution.warning)
+        }
+        if loaded.isEmpty && loaded.ignoredFiles.isEmpty {
+            return ContextLoad(bundle: nil, warning: nil)
+        }
         if let capability, !capability.supportsPrompt {
-            return ContextBundle(loaded: loaded, rendered: nil)
+            return ContextLoad(bundle: ContextBundle(loaded: loaded, rendered: nil), warning: nil)
         }
         let budget = capability?.effectiveBudget ?? PromptRenderer.defaultTokenBudget
-        return ContextBundle(
-            loaded: loaded, rendered: PromptRenderer.render(loaded, tokenBudget: budget))
+        return ContextLoad(
+            bundle: ContextBundle(
+                loaded: loaded, rendered: PromptRenderer.render(loaded, tokenBudget: budget)),
+            warning: nil)
     }
 
     /// Grid-row lookup for a measured candidate (#16): keyed by the facts the
@@ -415,9 +446,12 @@ public struct CommandCore: Sendable {
         var rec = try await resolveRecommendation(selection: selection, language: lang.language)
         rec = rec.merging(reasons: lang.reasons, warnings: lang.warnings)
         let selectedCapability = promptCapability(for: rec.backend)
-        if let bundle = try loadContext(
+        let contextLoad = try loadContext(
             flag: selection.contextDir, capability: selectedCapability)
-        {
+        if let skipped = contextLoad.warning {
+            rec = rec.merging(reasons: [], warnings: [skipped])
+        }
+        if let bundle = contextLoad.bundle {
             // D5: surface the trade-off, do not decide it. The backend stays
             // selected — whether a lower measured error rate is worth losing
             // context biasing has not been measured, and quietly re-ranking on
@@ -480,16 +514,21 @@ public struct CommandCore: Sendable {
 
         // The engine is resolved above, so the render budget can come from the
         // backend that will actually receive the prompt (design D3).
-        let context = try loadContext(
+        let contextLoad = try loadContext(
             flag: selection.contextDir, capability: engine.promptCapability)
+        let context = contextLoad.bundle
 
         // The D5 warning belongs to *selection*, not to one subcommand — this
         // command selects a backend too, so it carries the same warning
         // `recommend` does when the choice cannot use the resolved context
         // (#164 verify). Merged after loadContext so it fires only when a
         // context directory actually resolved.
+        //
+        // A skipped, automatically discovered context directory is a warning
+        // too (#209): the run goes on without it, and the reader needs to know
+        // that the context they may be relying on was not used.
         let rec = context == nil
-            ? resolved
+            ? resolved.merging(reasons: [], warnings: [contextLoad.warning].compactMap { $0 })
             : resolved.merging(
                 reasons: [],
                 warnings: [Self.contextCapabilityWarning(engine.promptCapability)].compactMap { $0 })
@@ -520,7 +559,9 @@ public struct CommandCore: Sendable {
             // Resolved independently of the prompt context (a dir with ONLY
             // voices/ is "empty" to loadContext but still enrolls); a directory
             // read error surfaces as no voices rather than aborting.
-            let voices = (try? ContextLoader.load(flag: selection.contextDir))?.voices ?? []
+            let roots = contextRoots()
+            let voices = (try? ContextLoader.loadForRun(
+                flag: selection.contextDir, cwd: roots.cwd, home: roots.home))?.context?.voices ?? []
             for voice in voices {
                 // An enrollment named like an ordinal (SPEAKER_3.wav) would
                 // collide with a stranger's auto-label — warn, still enroll (#26 verify).
@@ -686,12 +727,14 @@ public struct CommandCore: Sendable {
         // pass per candidate while the cache stays baseline-only. The render
         // budget comes from the candidates that can actually consume it, and
         // the runner skips the pass for those that cannot (#164 verify).
-        let contextBundle = try loadContext(
+        let contextLoad = try loadContext(
             flag: contextDir,
             capability: benchmarkPromptCapability(for: enumeration.candidates))
+        let contextBundle = contextLoad.bundle
         let outcome = await runner.run(
             candidates: enumeration.candidates,
             notes: enumeration.notes
+                + [contextLoad.warning].compactMap { $0 }
                 + (contextBundle.map { bundle in
                     [
                         bundle.rendered.map {
