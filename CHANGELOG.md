@@ -13,6 +13,7 @@ All notable changes to bestASR are documented here. The format follows
 
 - **macOS 15 is required**, for the command line and the app as well, because
   swift-sdk 1.0 needs it. 0.18.0 is the last version for macOS 14.
+  The plugin installs 0.18.0 on macOS 14.
 - An idle MCP server no longer wakes up. It used to look for input every 10 ms,
   once for each open client session.
 - The MCP server uses swift-sdk 1.x through
